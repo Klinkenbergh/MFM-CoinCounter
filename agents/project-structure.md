@@ -17,7 +17,8 @@ usually enough.
 ├── models/                   # Pretrained + trained weights (git-ignored).
 │   ├── dinov3_src/           # DINOv3 pretrained checkpoint.
 │   └── trained/<NAME>/       # Trained model checkpoints (written by the CLI).
-├── coin_classification_results.ipynb  # Executed notebook (results/figures).
+├── notebooks/                # Jupyter notebooks.
+│   └── coin_classification_results.ipynb  # Executed notebook (results/figures).
 ├── pyproject.toml            # Project metadata, deps, console script.
 ├── uv.lock                   # Locked dependency versions.
 ├── README.md

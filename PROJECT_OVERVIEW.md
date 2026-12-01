@@ -1,5 +1,7 @@
 # Euro-Coin Classification with DINOv3 — Project Overview
 
+ToDo: Dont really need this file anymore I think? Or at least should move the information somewhere else end delete it.
+
 A pipeline that detects/classifies **euro-coin denominations** from images using a
 **DINOv3 ViT-B/16** backbone. Single-coin crops are cut out of multi-coin images,
 then a small linear classification head is trained on top of the **frozen** DINOv3
@@ -28,7 +30,7 @@ and put a small linear head on top.
 | File | Purpose |
 |------|---------|
 | `src/coin_cntr/` | Python package: backbones, models, data, training, checkpoints, CLI. |
-| `coin_classification_results.ipynb` | Executed notebook: learning curves, correct/incorrect prediction grids, confusion matrix. |
+| `notebooks/coin_classification_results.ipynb` | Executed notebook: learning curves, correct/incorrect prediction grids, confusion matrix. |
 | `PROJECT_OVERVIEW.md` | This file. |
 | `pyproject.toml` | Runtime deps: `pillow`, `torch`, `torchvision`, `timm`; dev group: notebook deps. |
 | `uv.lock` | Locked dependency versions. |
@@ -212,7 +214,7 @@ epoch 2/2 | train loss 0.8555 acc 0.635 | val loss 1.3104 acc 0.583
 
 ## 6. Notebook
 
-**`coin_classification_results.ipynb`** — a fully executed notebook that:
+**`notebooks/coin_classification_results.ipynb`** — a fully executed notebook that:
 
 1. Configures paths / hyper-parameters.
 2. Builds the model (frozen backbone + linear head).
@@ -223,14 +225,17 @@ epoch 2/2 | train loss 0.8555 acc 0.635 | val loss 1.3104 acc 0.583
 7. Shows a grid of incorrect predictions (red).
 8. Shows a confusion matrix.
 
-All 19 cells ran with **no errors**; **4 figures** are embedded.
+All 19 cells ran with **no errors**; **4 figures** are embedded. The notebook
+resolves `datasets/` and `models/` relative to the repo root from the installed
+`coin_cntr` package, so it runs correctly no matter which directory it is
+launched from (e.g. `notebooks/`).
 
 ```bash
 # View in a browser
-uv run jupyter notebook coin_classification_results.ipynb
+uv run jupyter notebook notebooks/coin_classification_results.ipynb
 
 # Re-run it fresh (re-trains and regenerates figures)
-uv run jupyter nbconvert --to notebook --execute --inplace coin_classification_results.ipynb
+uv run jupyter nbconvert --to notebook --execute --inplace notebooks/coin_classification_results.ipynb
 ```
 
 ---
