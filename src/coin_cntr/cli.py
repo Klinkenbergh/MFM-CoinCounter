@@ -1,0 +1,290 @@
+"""Command-line interface for coin classification.
+
+The CLI is organized as ``coin_cntr <model> <action> [options]``:
+
+* ``<model>`` is one of the registered models (e.g. ``dino-single``),
+* ``<action>`` is ``train`` (fit and checkpoint a model) or ``eval``
+  (load a checkpoint and report validation metrics).
+
+Trained checkpoints are written to ``models/trained/<model>/epoch-<N>.pt`` by
+default, and ``eval`` loads the latest one unless ``--checkpoint`` is given.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, random_split
+
+from coin_cntr.checkpoint import apply_checkpoint, latest_checkpoint, load_checkpoint
+from coin_cntr.config import (
+    DEFAULT_DATASET,
+    DEFAULT_DINOV3_WEIGHTS,
+    TrainConfig,
+    trained_dir,
+)
+from coin_cntr.data import SingleCoinDataset, build_transforms, crop_dataset
+from coin_cntr.models import available_models, build_model, get_model
+from coin_cntr.training import fit, validate
+
+_DEVICE_CHOICES = ("auto", "cpu", "cuda", "mps")
+
+
+def _resolve_device(device: str) -> torch.device:
+    if device != "auto":
+        return torch.device(device)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def _make_loaders(dataset: CoinDataset, batch_size: int, val_split: float, seed: int):
+    """Split a dataset into train/val DataLoaders."""
+    val_size = int(len(dataset) * val_split)
+    train_size = len(dataset) - val_size
+    train_ds, val_ds = random_split(
+        dataset, [train_size, val_size], generator=torch.Generator().manual_seed(seed)
+    )
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0)
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
+    return train_loader, val_loader
+
+
+def _set_seed(seed: int) -> None:
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+
+
+def _add_common_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--dataset", type=Path, default=None, help=f"Dataset root (default: {DEFAULT_DATASET}).")
+    parser.add_argument("--img-size", type=int, default=None, help="Input resolution (default: 224).")
+    parser.add_argument("--batch-size", type=int, default=None, help="Batch size (default: 16).")
+    parser.add_argument("--limit", type=int, default=None, help="Cap the number of samples (quick tests).")
+    parser.add_argument("--device", type=str, choices=_DEVICE_CHOICES, default="auto", help="Device (default: auto).")
+    parser.add_argument("--out", type=Path, default=None, help=f"Checkpoint/output dir (default: {trained_dir('<model>')}).")
+
+
+def _add_train_args(parser: argparse.ArgumentParser) -> None:
+    _add_common_args(parser)
+    parser.add_argument("--weights", type=Path, default=None, help=f"Backbone weights (default: {DEFAULT_DINOV3_WEIGHTS}).")
+    parser.add_argument("--epochs", type=int, default=None, help="Number of epochs (default: 1; for --resume, the checkpoint plan).")
+    parser.add_argument("--lr", type=float, default=None, help="Learning rate (default: 1e-3).")
+    parser.add_argument("--val-split", type=float, default=None, help="Validation fraction (default: 0.2).")
+    parser.add_argument("--unfreeze-backbone", action="store_true", help="Also train the backbone (at lr * 0.1).")
+    parser.add_argument("--seed", type=int, default=None, help="Random seed (default: 0).")
+    parser.add_argument("--save-frozen-backbone", action="store_true", help="Include the frozen backbone in checkpoints (otherwise loaded from the weights file).")
+    parser.add_argument("--save-best", action="store_true", help="Save only the best-validation-accuracy checkpoint (best.pt) instead of one per epoch.")
+    parser.add_argument("--resume", action="store_true", help="Resume from the latest checkpoint in the output dir.")
+
+
+def _add_eval_args(parser: argparse.ArgumentParser) -> None:
+    _add_common_args(parser)
+    parser.add_argument("--checkpoint", type=Path, default=None, help="Checkpoint to load (default: latest epoch in the output dir).")
+
+
+def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -> TrainConfig:
+    """Build a TrainConfig from parsed CLI args, defaulting from ``base``."""
+    src = base if base is not None else TrainConfig()
+
+    def pick(name: str, default):
+        value = getattr(args, name, None)
+        return value if value is not None else default
+
+    return TrainConfig(
+        dataset=pick("dataset", src.dataset),
+        weights=pick("weights", src.weights),
+        img_size=pick("img_size", src.img_size),
+        batch_size=pick("batch_size", src.batch_size),
+        epochs=pick("epochs", src.epochs),
+        lr=pick("lr", src.lr),
+        val_split=pick("val_split", src.val_split),
+        limit=pick("limit", src.limit),
+        unfreeze_backbone=pick("unfreeze_backbone", src.unfreeze_backbone),
+        seed=pick("seed", src.seed),
+    )
+
+
+def _cmd_train(args, model_name: str) -> int:
+    out_dir = args.out or trained_dir(model_name)
+
+    # ---- Resolve whether we resume from a saved checkpoint -----------------
+    resume_ckpt = None
+    if args.resume:
+        resume_path = latest_checkpoint(out_dir)
+        if resume_path is None:
+            print(f"[train] --resume requested but no checkpoint found in {out_dir}", file=sys.stderr)
+            return 1
+        resume_ckpt = load_checkpoint(resume_path, torch.device("cpu"))
+        print(f"[train] resuming from {resume_path} (epoch {resume_ckpt['epoch']})")
+
+    base_config = TrainConfig.from_dict(resume_ckpt["config"]) if resume_ckpt else None
+    config = _parse_into_config(args, model_name, base=base_config)
+
+    device = _resolve_device(args.device)
+    _set_seed(config.seed)
+    print(f"[device] {device}")
+
+    if resume_ckpt is not None:
+        model = build_model(resume_ckpt["model_name"], config, device)
+        apply_checkpoint(model, resume_ckpt)
+        start_epoch = resume_ckpt["epoch"] + 1
+    else:
+        model = build_model(model_name, config, device)
+        start_epoch = 1
+
+    dataset = SingleCoinDataset(config.dataset, transform=build_transforms(config.img_size), limit=config.limit)
+    if len(dataset) == 0:
+        raise RuntimeError(f"No samples found in {config.dataset}")
+    print(f"[data] {len(dataset)} crops from {config.dataset}")
+    train_loader, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
+    print(f"[data] train: {len(train_loader.dataset)} | val: {len(val_loader.dataset)}")
+
+    if config.epochs < start_epoch:
+        print(f"[train] already trained through epoch {config.epochs}; nothing to do.")
+        return 0
+
+    history = fit(
+        model,
+        train_loader,
+        val_loader,
+        config,
+        model_name,
+        device,
+        out_dir,
+        start_epoch=start_epoch,
+        save_frozen_backbone=args.save_frozen_backbone,
+        save_best=args.save_best,
+    )
+    if history["val_acc"]:
+        best_epoch = int(np.argmax(history["val_acc"])) + start_epoch
+        print(f"[train] best val acc {max(history['val_acc']):.3f} at epoch {best_epoch}")
+    print(f"[train] checkpoints written to {out_dir}")
+    return 0
+
+
+def _cmd_eval(args, model_name: str) -> int:
+    out_dir = args.out or trained_dir(model_name)
+    if args.checkpoint is not None:
+        ckpt_path = args.checkpoint
+    else:
+        ckpt_path = latest_checkpoint(out_dir)
+        if ckpt_path is None:
+            print(f"[eval] no checkpoint found in {out_dir}", file=sys.stderr)
+            return 1
+
+    device = _resolve_device(args.device)
+    ckpt = load_checkpoint(ckpt_path, device)
+    print(f"[eval] loaded {ckpt_path} (epoch {ckpt['epoch']}, model '{ckpt['model_name']}')")
+
+    base_config = TrainConfig.from_dict(ckpt["config"])
+    config = _parse_into_config(args, model_name, base=base_config)
+    _set_seed(config.seed)
+
+    model = build_model(ckpt["model_name"], config, device)
+    apply_checkpoint(model, ckpt)
+    model.eval()
+
+    dataset = SingleCoinDataset(config.dataset, transform=build_transforms(config.img_size), limit=config.limit)
+    if len(dataset) == 0:
+        raise RuntimeError(f"No samples found in {config.dataset}")
+    _, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
+
+    criterion = torch.nn.CrossEntropyLoss()
+    val_loss, val_acc = validate(model, val_loader, criterion, device)
+    print(f"[eval] val loss {val_loss:.4f} | val acc {val_acc:.3f} ({int(val_acc * len(val_loader.dataset))}/{len(val_loader.dataset)})")
+    return 0
+
+
+def _cmd_crop(args, model_name: str | None = None) -> int:
+    """Cut a multi-coin YOLO dataset into single-coin crops."""
+    dataset_dir = Path(args.dataset).resolve()
+    out_dir = Path(args.out)
+    if not out_dir.is_absolute():
+        out_dir = dataset_dir / out_dir
+    summary = crop_dataset(
+        dataset_dir,
+        out_dir,
+        pad=args.pad,
+        min_size=args.min_size,
+        overwrite=args.overwrite,
+    )
+    print(f"[crop] {dataset_dir} -> {out_dir.resolve()}")
+    print(summary)
+    return 0
+
+
+def _add_crop_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=DEFAULT_DATASET.parent,
+        help=f"Multi-coin dataset directory (containing 'images'/'labels'). Default: {DEFAULT_DATASET.parent}.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default="single_coin",
+        help="Output subdirectory (created inside the dataset dir, or an absolute path). Default: single_coin.",
+    )
+    parser.add_argument(
+        "--pad",
+        type=float,
+        default=0.0,
+        help="Padding around each bounding box as a fraction of the box size (e.g. 0.05). Default: 0.",
+    )
+    parser.add_argument(
+        "--min-size",
+        type=int,
+        default=1,
+        help="Skip crops whose width or height is below this many pixels. Default: 1.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing output crops instead of skipping them.",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="coin_cntr",
+        description="Train and evaluate coin-classification models on top of vision backbones.",
+    )
+    sub = parser.add_subparsers(dest="model", required=True, metavar="<model>")
+
+    for name in available_models():
+        spec = get_model(name)
+        model_parser = sub.add_parser(name, help=spec.description)
+        action = model_parser.add_subparsers(dest="action", required=True, metavar="<action>")
+
+        train_parser = action.add_parser("train", help="Train the model and save per-epoch checkpoints.")
+        _add_train_args(train_parser)
+        train_parser.set_defaults(func=_cmd_train, model_name=name)
+
+        eval_parser = action.add_parser("eval", help="Load a checkpoint and report validation metrics.")
+        _add_eval_args(eval_parser)
+        eval_parser.set_defaults(func=_cmd_eval, model_name=name)
+
+    crop_parser = sub.add_parser(
+        "crop", help="Cut a multi-coin YOLO dataset into single-coin crops."
+    )
+    _add_crop_args(crop_parser)
+    crop_parser.set_defaults(func=_cmd_crop, model_name=None)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args, getattr(args, "model_name", None))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
