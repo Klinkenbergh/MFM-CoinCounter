@@ -1,0 +1,109 @@
+# CLI reference
+
+The CLI is `coin_cntr` (installed as a console script). Use it via `uv run
+coin_cntr`. Subcommands are generated from the **model registry** — one model
+subcommand per registered model, each with `train` and `eval` actions — plus a
+top-level `crop` subcommand.
+
+```
+coin_cntr <model> <action> [options]
+coin_cntr crop [options]
+```
+
+## Generic help
+
+```bash
+uv run coin_cntr --help                 # list models + crop
+uv run coin_cntr dino-single --help     # list actions
+uv run coin_cntr dino-single train --help   # list train options
+uv run coin_cntr dino-single eval --help    # list eval options
+uv run coin_cntr crop --help            # list crop options
+```
+
+## Actions
+
+### `train`
+
+Fit a model and write checkpoints.
+
+```bash
+uv run coin_cntr dino-single train \
+  --epochs 10 --img-size 160 --batch-size 16 --lr 0.01
+```
+
+Options:
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--dataset PATH` | `datasets/euro-coins-dataset/single_coin` | Dataset root. |
+| `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. |
+| `--img-size N` | `224` | Input resolution. |
+| `--batch-size N` | `16` | Batch size. |
+| `--epochs N` | `1` | Number of epochs (for `--resume`, the checkpoint's plan). |
+| `--lr X` | `1e-3` | Learning rate (head). |
+| `--val-split X` | `0.2` | Validation fraction. |
+| `--limit N` | — | Cap samples (quick tests). |
+| `--unfreeze-backbone` | off | Also train the backbone at `lr * 0.1`. |
+| `--seed N` | `0` | Random seed. |
+| `--save-frozen-backbone` | off | Include the frozen backbone in checkpoints. |
+| `--save-best` | off | Save only `best.pt` instead of one per epoch. |
+| `--resume` | off | Continue from the latest checkpoint. |
+| `--out DIR` | `models/trained/<model>` | Checkpoint directory. |
+| `--device auto/cpu/cuda/mps` | `auto` | Device. |
+
+### `eval`
+
+Load a checkpoint and report validation metrics.
+
+```bash
+uv run coin_cntr dino-single eval
+```
+
+Options: same common options as `train` (`--dataset`, `--img-size`,
+`--batch-size`, `--limit`, `--device`, `--out`), plus:
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--checkpoint PATH` | latest in `--out` | Specific checkpoint to load. |
+
+## Examples
+
+```bash
+# Quick smoke test (tiny dataset, 1 epoch)
+uv run coin_cntr dino-single train --limit 24 --epochs 1 --img-size 128
+
+# Full linear-probing run, keep only the best checkpoint
+uv run coin_cntr dino-single train --epochs 10 --save-best
+
+# Evaluate the latest checkpoint
+uv run coin_cntr dino-single eval
+
+# Resume a run and extend it to 20 epochs
+uv run coin_cntr dino-single train --epochs 20 --resume
+
+# Cut a multi-coin dataset into single-coin crops (into <dataset>/single_coin)
+uv run coin_cntr crop --dataset datasets/euro-coins-dataset
+```
+
+## `crop`
+
+Cut every coin in a multi-coin YOLO dataset into its own image + single-line
+label (used to build the single-coin dataset).
+
+```bash
+uv run coin_cntr crop --dataset datasets/euro-coins-dataset --out single_coin --pad 0.05
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--dataset PATH` | `datasets/euro-coins-dataset` | Multi-coin dataset dir (with `images/`/`labels/`). |
+| `--out PATH` | `single_coin` | Output subdir (inside the dataset dir, or an absolute path). |
+| `--pad X` | `0` | Padding around each box as a fraction of box size. |
+| `--min-size N` | `1` | Skip crops below this pixel size. |
+| `--overwrite` | off | Overwrite existing crops instead of skipping them. |
+
+## Adding a subcommand
+
+Model subcommands are auto-generated from `src/coin_cntr/models/` (the model
+registry). Register a new `ModelSpec` and a new `coin_cntr <name>` subcommand
+appears automatically; no CLI code changes are needed.

@@ -1,0 +1,72 @@
+# Models
+
+A **model** is a backbone + a small head (currently a linear classifier). Each
+model lives in **its own file** under `src/coin_cntr/models/` and registers
+itself by name in the model registry (`src/coin_cntr/models/base.py`). The CLI
+generates one subcommand per registered model.
+
+## How a model is defined
+
+A model is a `ModelSpec` (frozen dataclass) registered by name:
+
+```python
+# models/base.py
+@dataclass(frozen=True)
+class ModelSpec:
+    name: str          # CLI subcommand / output-dir name, e.g. "dino-single"
+    description: str   # short help text
+    backbone: str      # key into the backbone registry, e.g. "dinov3-vitb16"
+    num_classes: int   # number of output classes
+    build: callable | None  # optional (config, device) -> nn.Module factory
+```
+
+Each model module calls `register_model(...)` at import time, e.g.
+`src/coin_cntr/models/single_coin.py`:
+
+```python
+from coin_cntr.models.base import ModelSpec, register_model
+
+register_model(ModelSpec(
+    name="dino-single",
+    description="Linear head on top of a frozen DINOv3 ViT-B/16 (single-coin crops).",
+    backbone="dinov3-vitb16",
+    num_classes=8,
+))
+```
+
+`build_model(name, config, device)` looks the spec up. If the spec provides a
+custom `build`, it is used; otherwise the backbone is built via
+`build_backbone(spec.backbone, config.weights, device)` and wrapped in a
+`CoinClassifier`. If `config.unfreeze_backbone` is set, the backbone params are
+made trainable; otherwise they are frozen (linear probing).
+
+## Current models
+
+### `dino-single` (in `src/coin_cntr/models/single_coin.py`)
+
+- **Backbone:** `dinov3-vitb16` (DINOv3 ViT-B/16 via `timm`, see `backbones.md`).
+- **Head:** `nn.Linear(768, 8)`.
+- **Task:** 8-way classification of a single-coin crop. Each crop's YOLO label is
+  `class 0.5 0.5 1.0 1.0` (the coin fills the crop), so "detecting the type"
+  reduces to classification on the CLS token.
+- **Result (linear probing, 10 epochs):** val acc 0.970 (65/67).
+
+## Adding a new model
+
+1. If it needs a new backbone, register one first (see `backbones.md`).
+2. Create a new file `src/coin_cntr/models/<name>.py` and call `register_model(...)`
+   with a `ModelSpec`. If the model needs a custom architecture, set `build` to a
+   `(config, device) -> nn.Module` factory instead of relying on `CoinClassifier`.
+3. That's it — the model appears as `coin_cntr <name> train|eval` automatically
+   (no CLI changes needed).
+
+### Notes for future models
+
+- The package is designed to grow beyond single-coin classification (e.g.
+  **multi-coin detection**, other coin datasets). A future model may need a
+  different head (e.g. a detection head) and a different dataset loader. Add
+  those as new modules and reference them from the model's spec.
+- If a model needs a non-CLS-token image representation, add a `Backbone`
+  subclass (see `backbones.md`) or a custom model class in its file.
+- Keep `num_classes` consistent with the dataset's class count (see
+  `datasets.md` for how class indices map to denominations).
