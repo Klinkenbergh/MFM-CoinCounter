@@ -44,7 +44,7 @@ def _resolve_device(device: str) -> torch.device:
     return torch.device("cpu")
 
 
-def _make_loaders(dataset: CoinDataset, batch_size: int, val_split: float, seed: int):
+def _make_loaders(dataset: SingleCoinDataset, batch_size: int, val_split: float, seed: int):
     """Split a dataset into train/val DataLoaders."""
     val_size = int(len(dataset) * val_split)
     train_size = len(dataset) - val_size

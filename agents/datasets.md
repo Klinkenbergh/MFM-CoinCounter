@@ -67,9 +67,6 @@ them on later loads (pass `cache=False` to use a temporary directory that is not
 reused). `pad`/`min_size` are passed to the crop step. `limit` caps the number
 of samples (for quick smoke tests).
 
-`CoinDataset` is kept as an alias of `SingleCoinDataset` for backwards
-compatibility.
-
 ## `crop_dataset`
 
 `crop_dataset(source_dir, out_dir, pad=0.0, min_size=1, overwrite=False)` cuts
