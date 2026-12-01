@@ -9,9 +9,5 @@ wheels/
 # Virtual environments
 .venv/
 
-# Models & Datasets
-/models/
-datasets/
-
 # IDEs
 .idea/
