@@ -2,9 +2,17 @@
 
 Datasets live under `datasets/` (git-ignored). Each dataset kind has its own
 file under `src/coin_cntr/data/` and is registered by name in
-`src/coin_cntr/data/__init__.py`. The current dataset is **single-coin**
-(`data/single_coin.py`), and `data/crop.py` cuts a raw multi-coin YOLO dataset
-into single-coin crops.
+`src/coin_cntr/data/__init__.py`. There are two registered kinds:
+
+* **single-coin** (`data/single_coin.py`) — single-coin crops (`images/` +
+  `labels/`, one coin per image). This is what the `dino-single` classifier is
+  trained on.
+* **euro-coin-detection** (`data/euro_coin_detection.py`) — a Roboflow
+  YOLOv5-OBB detection dataset with `train/`/`valid/`/`test/` splits
+  (`images/` + `labelTxt/`), each coin annotated as an oriented box. Useful for
+  evaluating the single-coin classifier on held-out data.
+
+`data/crop.py` cuts a raw multi-coin YOLO dataset into single-coin crops.
 
 ## Layout
 
@@ -49,10 +57,11 @@ denominations. Distribution per class:
 |-------|---|---|---|---|---|---|---|---|
 | Count | 41 | 51 | 56 | 32 | 50 | 27 | 51 | 28 |
 
-> **Note:** the mapping from class index → real denomination (e.g. 1c, 2c, 5c,
-> 10c, 20c, 50c, 1€, 2€) is **not defined** anywhere in the repo yet. If a task
-> needs the real coin names, add a `CLASS_NAMES` list (e.g. in the dataset
-> module) and keep it consistent with the label indices.
+> **Class names:** `CLASS_NAMES` (defined in `data/single_coin.py`, re-exported
+> from `coin_cntr.data`) maps class index → denomination in cents:
+> `["1", "2", "5", "10", "20", "50", "100", "200"]`, i.e. `0=1c, 1=2c, 2=5c,
+> 3=10c, 4=20c, 5=50c, 6=100c (1€), 7=200c (2€)`. `DENOM_TO_INDEX` is the inverse
+> map. Both datasets share this ordering, so their labels are directly comparable.
 
 ## `SingleCoinDataset`
 
@@ -73,6 +82,27 @@ of samples (for quick smoke tests).
 every coin in a multi-coin YOLO dataset into its own image + single-line label
 in `out_dir`. It returns a `CropSummary` of written/skipped counts. This is what
 the `coin_cntr crop` subcommand calls.
+
+## `EuroCoinDetectionDataset`
+
+`EuroCoinDetectionDataset(root, split="test", transform=None, limit=None, *,
+min_size=1)` reads a **Roboflow YOLOv5-OBB** detection split. It handles the
+10-field OBB label lines (`x1 y1 x2 y2 x3 y3 x4 y4 <denomination> 0`, pixel
+corners) and crops each coin to its axis-aligned box on the fly. The
+denomination (in cents) is mapped to the shared `CLASS_NAMES` index, so labels
+are directly comparable with `SingleCoinDataset`.
+
+Use it to evaluate a classifier on held-out data, e.g.:
+
+```bash
+uv run coin_cntr dino-single eval \
+  --dataset datasets/euro-coin-detection-tfngl \
+  --dataset-name euro-coin-detection \
+  --split test --test
+```
+
+`--dataset-name` selects the registered dataset kind, `--split` picks the split
+directory, and `--test` evaluates the whole split without a train/val split.
 
 ## Adding a new dataset
 

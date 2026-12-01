@@ -6,7 +6,8 @@ rest of the codebase:
 
 * :mod:`coin_cntr.data.transforms` — ImageNet mean/std + resize/normalize transform.
 * :mod:`coin_cntr.data.crop`       — cut a multi-coin YOLO dataset into single-coin crops.
-* :mod:`coin_cntr.data.single_coin` — :class:`SingleCoinDataset` (the current dataset).
+* :mod:`coin_cntr.data.single_coin` — :class:`SingleCoinDataset` + :data:`CLASS_NAMES`.
+* :mod:`coin_cntr.data.euro_coin_detection` — :class:`EuroCoinDetectionDataset` (Roboflow OBB splits).
 """
 
 from __future__ import annotations
@@ -21,6 +22,11 @@ from coin_cntr.data.crop import (
     clamp,
     crop_dataset,
     parse_label_line,
+)
+from coin_cntr.data.euro_coin_detection import (
+    CLASS_NAMES,
+    DENOM_TO_INDEX,
+    EuroCoinDetectionDataset,
 )
 from coin_cntr.data.single_coin import SingleCoinDataset
 from coin_cntr.data.transforms import IMAGENET_MEAN, IMAGENET_STD, build_transforms
@@ -48,23 +54,35 @@ def build_dataset(name: str, root: Path, **kwargs) -> Dataset:
     return _DATASETS[name](root, **kwargs)
 
 
+def get_dataset(name: str) -> Callable[..., Dataset]:
+    """Return the registered dataset factory for ``name``."""
+    if name not in _DATASETS:
+        raise KeyError(f"Unknown dataset '{name}'. Available: {sorted(_DATASETS)}")
+    return _DATASETS[name]
+
+
 def available_datasets() -> list[str]:
     return sorted(_DATASETS)
 
 
 # Register the built-in datasets.
 register_dataset("single-coin")(SingleCoinDataset)
+register_dataset("euro-coin-detection")(EuroCoinDetectionDataset)
 
 __all__ = [
     "bbox_to_pixels",
     "build_dataset",
     "build_transforms",
     "clamp",
+    "CLASS_NAMES",
     "CropSummary",
     "crop_dataset",
+    "DENOM_TO_INDEX",
+    "EuroCoinDetectionDataset",
     "IMAGENET_MEAN",
     "IMAGENET_STD",
     "available_datasets",
+    "get_dataset",
     "parse_label_line",
     "register_dataset",
     "SingleCoinDataset",

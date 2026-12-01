@@ -115,9 +115,12 @@ Class distribution (per label file):
 |-------|---|---|---|---|---|---|---|---|
 | Count | 41 | 51 | 56 | 32 | 50 | 27 | 51 | 28 |
 
-> The exact mapping of class index → real denomination (e.g. 1c, 2c, 5c, 10c,
-> 20c, 50c, 1€, 2€) is not defined anywhere in the repo yet; it must be added if
-> the real coin names are needed.
+> Class index → denomination: `CLASS_NAMES` in `src/coin_cntr/data/single_coin.py`
+> gives `["1", "2", "5", "10", "20", "50", "100", "200"]` cents (0=1c, 1=2c, 2=5c,
+> 3=10c, 4=20c, 5=50c, 6=100c/1€, 7=200c/2€). A second dataset
+> (`datasets/euro-coin-detection-tfngl`, a Roboflow OBB detection export) can be
+> evaluated with `coin_cntr dino-single eval --dataset <path>
+> --dataset-name euro-coin-detection --split test --test`.
 
 ### `archive.zip`
 The original downloaded euro-coin dataset archive (`datasets/archive.zip`).

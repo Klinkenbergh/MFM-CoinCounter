@@ -13,12 +13,13 @@ default, and ``eval`` loads the latest one unless ``--checkpoint`` is given.
 from __future__ import annotations
 
 import argparse
+import inspect
 import sys
 from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Dataset, random_split
 
 from coin_cntr.checkpoint import apply_checkpoint, latest_checkpoint, load_checkpoint
 from coin_cntr.config import (
@@ -27,7 +28,7 @@ from coin_cntr.config import (
     TrainConfig,
     trained_dir,
 )
-from coin_cntr.data import SingleCoinDataset, build_transforms, crop_dataset
+from coin_cntr.data import build_dataset, build_transforms, crop_dataset, get_dataset
 from coin_cntr.models import available_models, build_model, get_model
 from coin_cntr.training import fit, validate
 
@@ -44,7 +45,18 @@ def _resolve_device(device: str) -> torch.device:
     return torch.device("cpu")
 
 
-def _make_loaders(dataset: SingleCoinDataset, batch_size: int, val_split: float, seed: int):
+def _build_dataset(dataset_name: str, dataset_root: Path, transform, limit: int | None, split: str | None):
+    """Build a registered dataset, passing only the kwargs its factory accepts."""
+    factory = get_dataset(dataset_name)
+    kwargs = {"transform": transform, "limit": limit}
+    if split is not None:
+        kwargs["split"] = split
+    accepted = set(inspect.signature(factory).parameters)
+    kwargs = {k: v for k, v in kwargs.items() if k in accepted}
+    return factory(dataset_root, **kwargs)
+
+
+def _make_loaders(dataset: Dataset, batch_size: int, val_split: float, seed: int):
     """Split a dataset into train/val DataLoaders."""
     val_size = int(len(dataset) * val_split)
     train_size = len(dataset) - val_size
@@ -63,6 +75,8 @@ def _set_seed(seed: int) -> None:
 
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dataset", type=Path, default=None, help=f"Dataset root (default: {DEFAULT_DATASET}).")
+    parser.add_argument("--dataset-name", type=str, default=None, help="Dataset kind from the registry (default: single-coin).")
+    parser.add_argument("--split", type=str, default=None, help="Split to read for datasets with train/valid/test folders (e.g. test).")
     parser.add_argument("--img-size", type=int, default=None, help="Input resolution (default: 224).")
     parser.add_argument("--batch-size", type=int, default=None, help="Batch size (default: 16).")
     parser.add_argument("--limit", type=int, default=None, help="Cap the number of samples (quick tests).")
@@ -86,6 +100,7 @@ def _add_train_args(parser: argparse.ArgumentParser) -> None:
 def _add_eval_args(parser: argparse.ArgumentParser) -> None:
     _add_common_args(parser)
     parser.add_argument("--checkpoint", type=Path, default=None, help="Checkpoint to load (default: latest epoch in the output dir).")
+    parser.add_argument("--test", action="store_true", help="Evaluate the whole dataset as a test set (no train/val split).")
 
 
 def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -> TrainConfig:
@@ -138,10 +153,17 @@ def _cmd_train(args, model_name: str) -> int:
         model = build_model(model_name, config, device)
         start_epoch = 1
 
-    dataset = SingleCoinDataset(config.dataset, transform=build_transforms(config.img_size), limit=config.limit)
+    dataset_name = args.dataset_name or "single-coin"
+    dataset = _build_dataset(
+        dataset_name,
+        config.dataset,
+        build_transforms(config.img_size),
+        config.limit,
+        args.split,
+    )
     if len(dataset) == 0:
         raise RuntimeError(f"No samples found in {config.dataset}")
-    print(f"[data] {len(dataset)} crops from {config.dataset}")
+    print(f"[data] {len(dataset)} crops from {config.dataset} ({dataset_name})")
     train_loader, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
     print(f"[data] train: {len(train_loader.dataset)} | val: {len(val_loader.dataset)}")
 
@@ -190,14 +212,28 @@ def _cmd_eval(args, model_name: str) -> int:
     apply_checkpoint(model, ckpt)
     model.eval()
 
-    dataset = SingleCoinDataset(config.dataset, transform=build_transforms(config.img_size), limit=config.limit)
+    dataset_name = args.dataset_name or "single-coin"
+    dataset = _build_dataset(
+        dataset_name,
+        config.dataset,
+        build_transforms(config.img_size),
+        config.limit,
+        args.split,
+    )
     if len(dataset) == 0:
         raise RuntimeError(f"No samples found in {config.dataset}")
-    _, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
 
     criterion = torch.nn.CrossEntropyLoss()
-    val_loss, val_acc = validate(model, val_loader, criterion, device)
-    print(f"[eval] val loss {val_loss:.4f} | val acc {val_acc:.3f} ({int(val_acc * len(val_loader.dataset))}/{len(val_loader.dataset)})")
+    if args.test:
+        test_loader = DataLoader(dataset, batch_size=config.batch_size, shuffle=False, num_workers=0)
+        test_loss, test_acc = validate(model, test_loader, criterion, device)
+        print(f"[eval] test loss {test_loss:.4f} | test acc {test_acc:.3f} "
+              f"({int(test_acc * len(test_loader.dataset))}/{len(test_loader.dataset)})")
+    else:
+        _, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
+        val_loss, val_acc = validate(model, val_loader, criterion, device)
+        print(f"[eval] val loss {val_loss:.4f} | val acc {val_acc:.3f} "
+              f"({int(val_acc * len(val_loader.dataset))}/{len(val_loader.dataset)})")
     return 0
 
 

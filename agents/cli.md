@@ -36,6 +36,8 @@ Options:
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--dataset PATH` | `datasets/euro-coins-dataset/single_coin` | Dataset root. |
+| `--dataset-name NAME` | `single-coin` | Dataset kind from the registry (also `euro-coin-detection`). |
+| `--split NAME` | — | Split to read for datasets with `train/`/`valid/`/`test/` (e.g. `test`). |
 | `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. |
 | `--img-size N` | `224` | Input resolution. |
 | `--batch-size N` | `16` | Batch size. |
@@ -59,12 +61,13 @@ Load a checkpoint and report validation metrics.
 uv run coin_cntr dino-single eval
 ```
 
-Options: same common options as `train` (`--dataset`, `--img-size`,
-`--batch-size`, `--limit`, `--device`, `--out`), plus:
+Options: same common options as `train` (`--dataset`, `--dataset-name`,
+`--split`, `--img-size`, `--batch-size`, `--limit`, `--device`, `--out`), plus:
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--checkpoint PATH` | latest in `--out` | Specific checkpoint to load. |
+| `--test` | off | Evaluate the whole dataset as a test set (no train/val split). Use with `--dataset-name euro-coin-detection --split test` for held-out evaluation. |
 
 ## Examples
 
@@ -77,6 +80,12 @@ uv run coin_cntr dino-single train --epochs 10 --save-best
 
 # Evaluate the latest checkpoint
 uv run coin_cntr dino-single eval
+
+# Evaluate on a held-out Roboflow OBB test split (no train/val split)
+uv run coin_cntr dino-single eval \
+  --dataset datasets/euro-coin-detection-tfngl \
+  --dataset-name euro-coin-detection \
+  --split test --test
 
 # Resume a run and extend it to 20 epochs
 uv run coin_cntr dino-single train --epochs 20 --resume

@@ -140,6 +140,7 @@ def fit(
                     epoch=epoch,
                     metrics=metrics,
                     include_backbone=include_backbone,
+                    history=history,
                 )
         else:
             save_checkpoint(
@@ -150,6 +151,17 @@ def fit(
                 epoch=epoch,
                 metrics=metrics,
                 include_backbone=include_backbone,
+                history=history,
             )
+
+    # ``best.pt`` is written at the best-accuracy epoch, so its stored history is
+    # only partial. Patch it with the full run history so the learning curves can
+    # be drawn on load even when the best epoch was not the last one.
+    if save_best:
+        best_path = out_dir / "best.pt"
+        if best_path.exists():
+            best_ckpt = torch.load(best_path, map_location="cpu")
+            best_ckpt["history"] = history
+            torch.save(best_ckpt, best_path)
 
     return history

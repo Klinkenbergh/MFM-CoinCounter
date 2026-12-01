@@ -22,6 +22,14 @@ from torch.utils.data import Dataset
 
 from coin_cntr.data.crop import crop_dataset
 
+#: Class index -> denomination in cents. Verified against the source
+#: ``euro-coins-dataset`` images: 0=1c, 1=2c, 2=5c, 3=10c, 4=20c, 5=50c,
+#: 6=100c (1EUR), 7=200c (2EUR).
+CLASS_NAMES = ["1", "2", "5", "10", "20", "50", "100", "200"]
+
+#: Denomination (cents) -> class index.
+DENOM_TO_INDEX = {int(name): idx for idx, name in enumerate(CLASS_NAMES)}
+
 
 def _looks_like_crops(root: Path) -> bool:
     """True if ``root`` already contains a single-coin crop directory.

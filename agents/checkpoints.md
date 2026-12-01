@@ -23,11 +23,17 @@ A checkpoint is a `torch.save` dict:
     "epoch": 10,
     "metrics": {"train_loss":..., "train_acc":..., "val_loss":..., "val_acc":...},
     "backbone_included": bool,  # False for head-only checkpoints
+    "history": {...},           # per-epoch lists: train_loss/train_acc/val_loss/val_acc
     # one of the following, depending on backbone_included:
     "state_dict": {...},        # full backbone.* + head.* when backbone_included=True
     "head_state_dict": {...},   # only head.* when backbone_included=False
 }
 ```
+
+`history` records the per-epoch metrics for the whole run, so the learning curves
+can be drawn when a checkpoint is loaded without re-training. With `--save-best`,
+`best.pt` is written at the best-accuracy epoch but is patched with the **full**
+run history after training finishes. (Older checkpoints may omit `history`.)
 
 ## Backbone inclusion
 

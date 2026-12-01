@@ -29,12 +29,17 @@ def save_checkpoint(
     epoch: int,
     metrics: dict[str, float],
     include_backbone: bool,
+    history: dict[str, list[float]] | None = None,
 ) -> None:
     """Serialize a model checkpoint to ``path``.
 
     When ``include_backbone`` is false, only the head weights are stored (the
     backbone is rebuilt from ``config.weights`` on load). Otherwise the full
     ``backbone.*`` + ``head.*`` state dict is stored.
+
+    ``history`` holds the per-epoch training/validation metrics (``train_loss``,
+    ``train_acc``, ``val_loss``, ``val_acc``) so the learning curves can be drawn
+    later when a checkpoint is loaded without re-training.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
@@ -43,6 +48,7 @@ def save_checkpoint(
         "epoch": epoch,
         "metrics": metrics,
         "backbone_included": include_backbone,
+        "history": history or {},
     }
     if include_backbone:
         checkpoint["state_dict"] = model.state_dict()

@@ -24,7 +24,10 @@ from coin_cntr.checkpoint import (
 from coin_cntr.cli import main
 from coin_cntr.config import DEFAULT_DATASET, DEFAULT_DINOV3_WEIGHTS, TrainConfig, trained_dir
 from coin_cntr.data import (
+    CLASS_NAMES,
     CropSummary,
+    DENOM_TO_INDEX,
+    EuroCoinDetectionDataset,
     IMAGENET_MEAN,
     IMAGENET_STD,
     SingleCoinDataset,
@@ -32,6 +35,7 @@ from coin_cntr.data import (
     build_dataset,
     build_transforms,
     crop_dataset,
+    get_dataset,
     register_dataset,
 )
 from coin_cntr.models import (
@@ -53,12 +57,16 @@ __all__ = [
     "build_dataset",
     "build_model",
     "build_transforms",
+    "CLASS_NAMES",
     "CoinClassifier",
     "CropSummary",
     "crop_dataset",
     "DEFAULT_DATASET",
     "DEFAULT_DINOV3_WEIGHTS",
+    "DENOM_TO_INDEX",
+    "EuroCoinDetectionDataset",
     "fit",
+    "get_dataset",
     "get_model",
     "IMAGENET_MEAN",
     "IMAGENET_STD",

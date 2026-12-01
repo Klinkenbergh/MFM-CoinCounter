@@ -13,7 +13,8 @@ usually enough.
 ├── agents/                   # Detailed documentation (this directory).
 ├── src/coin_cntr/            # The Python package (all train/eval code).
 ├── datasets/                 # Datasets (git-ignored).
-│   └── euro-coins-dataset/   # Euro-coin dataset (images/ labels/ single_coin/ archive.zip).
+│   ├── euro-coins-dataset/   # Euro-coin dataset (images/ labels/ single_coin/ archive.zip).
+│   └── euro-coin-detection-tfngl/  # Roboflow OBB detection dataset (train/ valid/ test/).
 ├── models/                   # Pretrained + trained weights (git-ignored).
 │   ├── dinov3_src/           # DINOv3 pretrained checkpoint.
 │   └── trained/<NAME>/       # Trained model checkpoints (written by the CLI).
@@ -46,7 +47,8 @@ src/coin_cntr/
     ├── __init__.py      # Dataset registry + `build_dataset`; re-exports transforms/crop.
     ├── transforms.py    # ImageNet mean/std + `build_transforms`.
     ├── crop.py          # `crop_dataset` (cut multi-coin YOLO into single-coin crops).
-    └── single_coin.py   # `SingleCoinDataset` (reads crops, or crops on demand).
+    ├── single_coin.py   # `SingleCoinDataset` (reads crops, or crops on demand) + `CLASS_NAMES`.
+    └── euro_coin_detection.py  # `EuroCoinDetectionDataset` (Roboflow OBB detection splits).
 ```
 
 ### Module responsibilities
