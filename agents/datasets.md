@@ -18,8 +18,9 @@ file under `src/coin_cntr/data/` and is registered by name in
 * **euro-coin-raw-segmentation** (`data/raw_multi_coin.py`) — like
   `euro-coin-segmentation`, but reads a **raw multi-coin dataset** (plain YOLO
   boxes in `images/` + `labels/`, **no** `train/`/`valid/`/`test/` split folders)
-  such as the original `euro-coins-dataset`. Used to evaluate `dino-seg` on the
-  original dataset as a **second, fully held-out validation set**.
+  such as the original `euro-coins-dataset`. `dino-seg` trains and evaluates on
+  this dataset by default, using the same deterministic image-level split as
+  `single-coin` (see [Deterministic split](#deterministic-split)).
 
 `data/crop.py` cuts a raw multi-coin YOLO dataset into single-coin crops.
 
@@ -29,11 +30,13 @@ file under `src/coin_cntr/data/` and is registered by name in
 datasets/euro-coins-dataset/
 ├── archive.zip          # original downloaded dataset archive
 ├── images/              # 150 multi-coin JPG images
-├── labels/              # 150 YOLO label files (one bbox per coin per image)
-└── single_coin/         # generated single-coin crops (by `coin_cntr crop`)
-    ├── images/          # 336 crops (*.jpg)
-    └── labels/          # 336 single-line labels (*.txt)
+└── labels/              # 150 YOLO label files (one bbox per coin per image)
 ```
+
+The `single_coin/` crop directory is **optional** (created only by `coin_cntr
+crop`). By default the single-coin dataset crops the raw images **on the fly, in
+memory** (see [`SingleCoinDataset`](#singlecoindataset)), so it does not need to
+exist.
 
 ## Label format (YOLO)
 
@@ -74,16 +77,38 @@ denominations. Distribution per class:
 
 ## `SingleCoinDataset`
 
-`SingleCoinDataset(root, transform=None, limit=None, *, cache=True, pad=0.0,
-min_size=1)` reads single-coin crops. `root` may be either:
+`SingleCoinDataset(root, transform=None, limit=None, *, split=None, seed=0,
+test_split=0.2, val_split=0.2, pad=0.0, min_size=1)` reads single-coin crops.
+`root` may be either:
 
 - a **single-coin crop directory** (`images/` + `labels/`, one line per label), or
-- a **raw multi-coin dataset directory**, in which case it crops on demand.
+- a **raw multi-coin dataset directory**, in which case it crops **on the fly, in
+  memory** (nothing is written to disk).
 
-When given a raw dataset, it cuts the coins into `root/single_coin` and reuses
-them on later loads (pass `cache=False` to use a temporary directory that is not
-reused). `pad`/`min_size` are passed to the crop step. `limit` caps the number
-of samples (for quick smoke tests).
+`pad`/`min_size` are passed to the crop step. `limit` caps the number of samples
+(for quick smoke tests).
+
+### Deterministic split
+
+When `root` is a **raw multi-coin dataset** (or a pre-cropped directory), pass
+`split="train"` / `"val"` / `"test"` (or `None` for all images). The split is
+computed **at the image level** from a fixed `seed` — every coin that belongs to
+a source image is assigned to the same split, so two coins from the same image
+never end up in different splits (which would leak information). The split is
+purely in-memory and deterministic.
+
+- `test_split` (default `0.2`) is held out as `test`.
+- `val_split` (default `0.2`) of the remaining pool is held out as `val`.
+- `train` is what is left.
+
+The `single-coin` and `euro-coin-raw-segmentation` datasets share the same split
+because they operate on the same image stems (`data/split.py`).
+
+```python
+train_ds = dt.SingleCoinDataset(root, transform=t, split="train", seed=0)
+val_ds   = dt.SingleCoinDataset(root, transform=t, split="val",   seed=0)
+test_ds  = dt.SingleCoinDataset(root, transform=t, split="test",  seed=0)
+```
 
 ## `crop_dataset`
 
@@ -142,11 +167,16 @@ uv run coin_cntr dino-seg train \
 
 ## `RawMultiCoinSegmentationDataset`
 
-`RawMultiCoinSegmentationDataset(root, transform=None, limit=None, *, min_size=1)`
-reads a **raw multi-coin dataset** — `images/` + `labels/` at the dataset root,
-one plain YOLO box per line (`class cx cy w h`, normalized), and **no** split
-folders. It is used for the original `euro-coins-dataset`
-(`datasets/euro-coins-dataset`).
+`RawMultiCoinSegmentationDataset(root, transform=None, limit=None, *, split=None,
+seed=0, test_split=0.2, val_split=0.2, min_size=1)` reads a **raw multi-coin
+dataset** — `images/` + `labels/` at the dataset root, one plain YOLO box per
+line (`class cx cy w h`, normalized), and **no** split folders. It is used for
+the original `euro-coins-dataset` (`datasets/euro-coins-dataset`).
+
+It supports the same deterministic image-level split as `SingleCoinDataset`
+(`split`/`seed`/`test_split`/`val_split`, see [Deterministic
+split](#deterministic-split)), so `dino-seg` and `dino-single` see exactly the
+same train/val/test images.
 
 Like `MultiCoinSegmentationDataset`, it returns full images plus a `[grid, grid]`
 patch label map. Each YOLO box is converted to an axis-aligned rectangle, then

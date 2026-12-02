@@ -52,10 +52,44 @@ def _resolve_device(device: str) -> torch.device:
     return torch.device("cpu")
 
 
-def _build_dataset(dataset_name: str, dataset_root: Path, transform, limit: int | None, split: str | None):
+def _default_dataset_name(model_name: str) -> str:
+    """Default dataset kind for a model: the raw dataset matching its task."""
+    task = get_model(model_name).task
+    return "euro-coin-raw-segmentation" if task == "segmentation" else "single-coin"
+
+
+def _supports_deterministic_split(dataset_name: str) -> bool:
+    """True if the dataset computes a deterministic in-memory image-level split.
+
+    Raw datasets (``single-coin``, ``euro-coin-raw-segmentation``) accept
+    ``seed``/``test_split``/``val_split`` and derive the split from image stems.
+    Roboflow datasets select an existing ``train``/``valid``/``test`` folder
+    instead, so they are handled by :func:`_make_loaders`.
+    """
+    factory = get_dataset(dataset_name)
+    return "seed" in inspect.signature(factory).parameters
+
+
+def _build_dataset(
+    dataset_name: str,
+    dataset_root: Path,
+    transform,
+    limit: int | None,
+    split: str | None,
+    *,
+    seed: int = 0,
+    test_split: float = 0.2,
+    val_split: float = 0.2,
+):
     """Build a registered dataset, passing only the kwargs its factory accepts."""
     factory = get_dataset(dataset_name)
-    kwargs = {"transform": transform, "limit": limit}
+    kwargs = {
+        "transform": transform,
+        "limit": limit,
+        "seed": seed,
+        "test_split": test_split,
+        "val_split": val_split,
+    }
     if split is not None:
         kwargs["split"] = split
     accepted = set(inspect.signature(factory).parameters)
@@ -73,6 +107,88 @@ def _make_loaders(dataset: Dataset, batch_size: int, val_split: float, seed: int
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
     return train_loader, val_loader
+
+
+def _make_train_val_loaders(
+    dataset_name: str,
+    dataset_root: Path,
+    transform,
+    config: TrainConfig,
+    split: str | None,
+) -> tuple[DataLoader, DataLoader, int, int]:
+    """Build train/val DataLoaders.
+
+    Raw datasets (which compute a deterministic image-level split) are built
+    directly as ``split="train"`` and ``split="val"`` so that coins from the same
+    source image never cross the train/val boundary. Folder-based datasets are
+    built once and split with :func:`_make_loaders`.
+
+    Returns ``(train_loader, val_loader, n_train, n_val)``.
+    """
+    if _supports_deterministic_split(dataset_name):
+        train_ds = _build_dataset(
+            dataset_name, dataset_root, transform, config.limit, "train",
+            seed=config.seed, test_split=config.test_split, val_split=config.val_split,
+        )
+        val_ds = _build_dataset(
+            dataset_name, dataset_root, transform, config.limit, "val",
+            seed=config.seed, test_split=config.test_split, val_split=config.val_split,
+        )
+        if len(train_ds) + len(val_ds) == 0:
+            raise RuntimeError(f"No samples found in {dataset_root}")
+        train_loader = DataLoader(train_ds, batch_size=config.batch_size, shuffle=True, num_workers=0)
+        val_loader = DataLoader(val_ds, batch_size=config.batch_size, shuffle=False, num_workers=0)
+        return train_loader, val_loader, len(train_ds), len(val_ds)
+
+    dataset = _build_dataset(
+        dataset_name, dataset_root, transform, config.limit, split,
+        seed=config.seed, test_split=config.test_split, val_split=config.val_split,
+    )
+    if len(dataset) == 0:
+        raise RuntimeError(f"No samples found in {dataset_root}")
+    train_loader, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
+    return train_loader, val_loader, len(train_loader.dataset), len(val_loader.dataset)
+
+
+def _make_eval_loader(
+    dataset_name: str,
+    dataset_root: Path,
+    transform,
+    config: TrainConfig,
+    split: str | None,
+    test: bool,
+) -> tuple[DataLoader, int]:
+    """Build a DataLoader for evaluation.
+
+    For raw datasets, ``test`` selects the deterministic ``"test"`` split,
+    otherwise the ``"val"`` split. For folder-based datasets, ``--test``
+    evaluates the whole selected split; otherwise the dataset is split with
+    :func:`_make_loaders` and the validation subset is returned.
+
+    Returns ``(eval_loader, n_eval)``.
+    """
+    if _supports_deterministic_split(dataset_name):
+        split_name = "test" if test else "val"
+        eval_ds = _build_dataset(
+            dataset_name, dataset_root, transform, config.limit, split_name,
+            seed=config.seed, test_split=config.test_split, val_split=config.val_split,
+        )
+        if len(eval_ds) == 0:
+            raise RuntimeError(f"No samples found in {dataset_root}")
+        loader = DataLoader(eval_ds, batch_size=config.batch_size, shuffle=False, num_workers=0)
+        return loader, len(eval_ds)
+
+    dataset = _build_dataset(
+        dataset_name, dataset_root, transform, config.limit, split,
+        seed=config.seed, test_split=config.test_split, val_split=config.val_split,
+    )
+    if len(dataset) == 0:
+        raise RuntimeError(f"No samples found in {dataset_root}")
+    if test:
+        loader = DataLoader(dataset, batch_size=config.batch_size, shuffle=False, num_workers=0)
+        return loader, len(dataset)
+    _, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
+    return val_loader, len(val_loader.dataset)
 
 
 def _set_seed(seed: int) -> None:
@@ -113,6 +229,8 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--img-size", type=int, default=None, help="Input resolution (default: 224).")
     parser.add_argument("--batch-size", type=int, default=None, help="Batch size (default: 16).")
     parser.add_argument("--limit", type=int, default=None, help="Cap the number of samples (quick tests).")
+    parser.add_argument("--val-split", type=float, default=None, help="Validation fraction (default: 0.2).")
+    parser.add_argument("--test-split", type=float, default=None, help="Test fraction held out from the raw dataset (default: 0.2).")
     parser.add_argument("--device", type=str, choices=_DEVICE_CHOICES, default="auto", help="Device (default: auto).")
     parser.add_argument("--out", type=Path, default=None, help=f"Checkpoint/output dir (default: {trained_dir('<model>')}).")
 
@@ -122,7 +240,6 @@ def _add_train_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--weights", type=Path, default=None, help=f"Backbone weights (default: {DEFAULT_DINOV3_WEIGHTS}).")
     parser.add_argument("--epochs", type=int, default=None, help="Number of epochs (default: 1; for --resume, the checkpoint plan).")
     parser.add_argument("--lr", type=float, default=None, help="Learning rate (default: 1e-3).")
-    parser.add_argument("--val-split", type=float, default=None, help="Validation fraction (default: 0.2).")
     parser.add_argument("--unfreeze-backbone", action="store_true", help="Also train the backbone (at lr * 0.1).")
     parser.add_argument("--seed", type=int, default=None, help="Random seed (default: 0).")
     parser.add_argument("--save-frozen-backbone", action="store_true", help="Include the frozen backbone in checkpoints (otherwise loaded from the weights file).")
@@ -160,6 +277,7 @@ def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -
         epochs=pick("epochs", src.epochs),
         lr=pick("lr", src.lr),
         val_split=pick("val_split", src.val_split),
+        test_split=pick("test_split", src.test_split),
         limit=pick("limit", src.limit),
         unfreeze_backbone=pick("unfreeze_backbone", src.unfreeze_backbone),
         seed=pick("seed", src.seed),
@@ -198,19 +316,16 @@ def _cmd_train(args, model_name: str) -> int:
         model = build_model(model_name, config, device)
         start_epoch = 1
 
-    dataset_name = args.dataset_name or "single-coin"
-    dataset = _build_dataset(
+    dataset_name = args.dataset_name or _default_dataset_name(model_name)
+    train_loader, val_loader, n_train, n_val = _make_train_val_loaders(
         dataset_name,
         config.dataset,
         _task_transform(model_name, config.img_size),
-        config.limit,
+        config,
         args.split,
     )
-    if len(dataset) == 0:
-        raise RuntimeError(f"No samples found in {config.dataset}")
-    print(f"[data] {len(dataset)} samples from {config.dataset} ({dataset_name})")
-    train_loader, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
-    print(f"[data] train: {len(train_loader.dataset)} | val: {len(val_loader.dataset)}")
+    print(f"[data] {n_train + n_val} samples from {config.dataset} ({dataset_name})")
+    print(f"[data] train: {n_train} | val: {n_val}")
 
     if config.epochs < start_epoch:
         print(f"[train] already trained through epoch {config.epochs}; nothing to do.")
@@ -259,35 +374,25 @@ def _cmd_eval(args, model_name: str) -> int:
     apply_checkpoint(model, ckpt)
     model.eval()
 
-    dataset_name = args.dataset_name or "single-coin"
-    dataset = _build_dataset(
+    dataset_name = args.dataset_name or _default_dataset_name(model_name)
+    eval_loader, n_eval = _make_eval_loader(
         dataset_name,
         config.dataset,
         _task_transform(model_name, config.img_size),
-        config.limit,
+        config,
         args.split,
+        args.test,
     )
-    if len(dataset) == 0:
-        raise RuntimeError(f"No samples found in {config.dataset}")
 
     metric_key = _metric_label(model_name)
     criterion = torch.nn.CrossEntropyLoss()
-    if args.test:
-        test_loader = DataLoader(dataset, batch_size=config.batch_size, shuffle=False, num_workers=0)
-        test_loss, test_metric = validate(model, test_loader, criterion, device)
-        if metric_key == "acc":
-            print(f"[eval] test loss {test_loss:.4f} | test acc {test_metric:.3f} "
-                  f"({int(test_metric * len(test_loader.dataset))}/{len(test_loader.dataset)})")
-        else:
-            print(f"[eval] test loss {test_loss:.4f} | test {metric_key} {test_metric:.3f}")
+    label = "test" if args.test else "val"
+    eval_loss, eval_metric = validate(model, eval_loader, criterion, device)
+    if metric_key == "acc":
+        print(f"[eval] {label} loss {eval_loss:.4f} | {label} acc {eval_metric:.3f} "
+              f"({int(eval_metric * n_eval)}/{n_eval})")
     else:
-        _, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
-        val_loss, val_metric = validate(model, val_loader, criterion, device)
-        if metric_key == "acc":
-            print(f"[eval] val loss {val_loss:.4f} | val acc {val_metric:.3f} "
-                  f"({int(val_metric * len(val_loader.dataset))}/{len(val_loader.dataset)})")
-        else:
-            print(f"[eval] val loss {val_loss:.4f} | val {metric_key} {val_metric:.3f}")
+        print(f"[eval] {label} loss {eval_loss:.4f} | {label} {metric_key} {eval_metric:.3f}")
     return 0
 
 
@@ -313,8 +418,8 @@ def _add_crop_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--dataset",
         type=Path,
-        default=DEFAULT_DATASET.parent,
-        help=f"Multi-coin dataset directory (containing 'images'/'labels'). Default: {DEFAULT_DATASET.parent}.",
+        default=DEFAULT_DATASET,
+        help=f"Multi-coin dataset directory (containing 'images'/'labels'). Default: {DEFAULT_DATASET}.",
     )
     parser.add_argument(
         "--out",

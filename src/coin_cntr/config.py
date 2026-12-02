@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-# Default dataset root for the single-coin crops.
-DEFAULT_DATASET = Path("datasets/euro-coins-dataset/single_coin")
+# Default dataset root: the raw multi-coin dataset. Single-coin crops are cut on
+# the fly in memory (see ``coin_cntr.data.single_coin.SingleCoinDataset``); no
+# cached ``single_coin`` directory is required.
+DEFAULT_DATASET = Path("datasets/euro-coins-dataset")
 # Default DINOv3 pretrained checkpoint (legacy Meta ``.pth``, backward compatible).
 DEFAULT_DINOV3_WEIGHTS = Path(
     "models/dinov3_src/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth"
@@ -72,6 +74,7 @@ class TrainConfig:
     epochs: int = 1
     lr: float = 1e-3
     val_split: float = 0.2
+    test_split: float = 0.2
     limit: int | None = None
     unfreeze_backbone: bool = False
     seed: int = 0

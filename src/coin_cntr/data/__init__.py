@@ -31,6 +31,7 @@ from coin_cntr.data.euro_coin_detection import (
 from coin_cntr.data.multi_coin import MultiCoinSegmentationDataset
 from coin_cntr.data.raw_multi_coin import RawMultiCoinSegmentationDataset
 from coin_cntr.data.single_coin import SingleCoinDataset
+from coin_cntr.data.split import SPLITS, image_stems, partition_stems, split_image_stems
 from coin_cntr.data.transforms import (
     DINOV3_PATCH_SIZE,
     IMAGENET_MEAN,
@@ -97,9 +98,13 @@ __all__ = [
     "MultiCoinSegmentationDataset",
     "RawMultiCoinSegmentationDataset",
     "SegmentationTransform",
+    "SPLITS",
     "available_datasets",
     "get_dataset",
+    "image_stems",
     "parse_label_line",
+    "partition_stems",
     "register_dataset",
     "SingleCoinDataset",
+    "split_image_stems",
 ]

@@ -7,20 +7,26 @@ file.
 
 The crops are usually produced from a raw multi-coin dataset with
 :func:`coin_cntr.data.crop.crop_dataset`. This dataset can either point at an
-existing crop directory, or be given the raw multi-coin dataset and crop on
-demand (optionally caching the result on disk).
+existing crop directory, or be given the raw multi-coin dataset and crop **on the
+fly, in memory** (nothing is written to disk).
+
+When the raw multi-coin dataset is used, the coins are split **at the image
+level** (see :mod:`coin_cntr.data.split`): every coin belonging to a source image
+is assigned to the same train/val/test split, so two coins from the same image
+never end up in different splits. The split is derived in-memory from a fixed
+seed.
 """
 
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
 from PIL import Image
 from torch import Tensor
 from torch.utils.data import Dataset
 
-from coin_cntr.data.crop import crop_dataset
+from coin_cntr.data.crop import bbox_to_pixels, clamp, parse_label_line
+from coin_cntr.data.split import image_stems, partition_stems, split_image_stems
 
 #: Class index -> denomination in cents. Verified against the source
 #: ``euro-coins-dataset`` images: 0=1c, 1=2c, 2=5c, 3=10c, 4=20c, 5=50c,
@@ -29,6 +35,15 @@ CLASS_NAMES = ["1", "2", "5", "10", "20", "50", "100", "200"]
 
 #: Denomination (cents) -> class index.
 DENOM_TO_INDEX = {int(name): idx for idx, name in enumerate(CLASS_NAMES)}
+
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+
+def _find_image(images_dir: Path, stem: str) -> Path | None:
+    for candidate in images_dir.glob(f"{stem}.*"):
+        if candidate.suffix.lower() in _IMAGE_SUFFIXES:
+            return candidate
+    return None
 
 
 def _looks_like_crops(root: Path) -> bool:
@@ -49,6 +64,21 @@ def _looks_like_crops(root: Path) -> bool:
     return True
 
 
+def _padded_box(
+    cx: float, cy: float, w: float, h: float, img_w: int, img_h: int, pad: float
+) -> tuple[float, float, float, float]:
+    """Return the padded, clamped pixel bbox ``(x1, y1, x2, y2)`` for a coin."""
+    x1, y1, x2, y2 = bbox_to_pixels(cx, cy, w, h, img_w, img_h)
+    if pad > 0:
+        pad_x = pad * (x2 - x1)
+        pad_y = pad * (y2 - y1)
+        x1 -= pad_x
+        y1 -= pad_y
+        x2 += pad_x
+        y2 += pad_y
+    return clamp(x1, y1, x2, y2, img_w, img_h)
+
+
 class SingleCoinDataset(Dataset):
     """Single-coin crops + their class label.
 
@@ -56,17 +86,21 @@ class SingleCoinDataset(Dataset):
     ----------
     root:
         Either a directory of single-coin crops (``images/`` + ``labels/``), or
-        a raw multi-coin dataset directory that should be cropped on demand.
+        a raw multi-coin dataset directory that should be cropped on the fly.
     transform:
-        Optional callable applied to each image.
+        Optional callable applied to each crop.
     limit:
         Cap the number of samples (for quick smoke tests).
-    cache:
-        When ``root`` is a raw multi-coin dataset, write the generated crops to
-        ``root / "single_coin"`` and reuse them on later loads. When ``False``,
-        crops are written to a temporary directory that is not reused.
+    split:
+        Which split to use when ``root`` is a raw multi-coin dataset:
+        ``"train"``, ``"val"``, ``"test"`` or ``None`` (all images). The split is
+        computed at the *image* level so coins from the same source image stay
+        together.
+    seed, test_split, val_split:
+        Deterministic in-memory split parameters (see
+        :mod:`coin_cntr.data.split`).
     pad, min_size:
-        Passed through to :func:`crop_dataset` when cropping on demand.
+        Passed through to the on-the-fly crop step.
     """
 
     def __init__(
@@ -75,49 +109,102 @@ class SingleCoinDataset(Dataset):
         transform=None,
         limit: int | None = None,
         *,
-        cache: bool = True,
+        split: str | None = None,
+        seed: int = 0,
+        test_split: float = 0.2,
+        val_split: float = 0.2,
         pad: float = 0.0,
         min_size: int = 1,
     ):
         self.transform = transform
+        self.pad = pad
+        self.min_size = min_size
         root = Path(root)
 
         if _looks_like_crops(root):
-            self.crop_root = root
+            # Pre-cropped single-coin directory: read the crops directly.
+            self._load_crop_samples(root, split, seed, test_split, val_split, limit)
         else:
-            # Raw multi-coin dataset: crop on demand.
-            if cache:
-                self.crop_root = root / "single_coin"
-                if not _looks_like_crops(self.crop_root):
-                    crop_dataset(root, self.crop_root, pad=pad, min_size=min_size)
-            else:
-                self.crop_root = Path(tempfile.mkdtemp(prefix="coin_crops_"))
-                crop_dataset(root, self.crop_root, pad=pad, min_size=min_size)
+            # Raw multi-coin dataset: crop on the fly, in memory only.
+            self._load_raw_samples(root, split, seed, test_split, val_split, limit)
+
+    def _load_crop_samples(
+        self, root: Path, split: str | None, seed: int, test_split: float, val_split: float, limit: int | None
+    ) -> None:
+        labels_dir = root / "labels"
+        images_dir = root / "images"
+        allowed = None
+        if split in ("train", "val", "test"):
+            parts = partition_stems(image_stems(root), seed, test_split, val_split)
+            allowed = set(parts[split])
 
         self.samples: list[tuple[Path, int]] = []
-        self._load_samples(limit)
-
-    def _load_samples(self, limit: int | None) -> None:
-        labels_dir = self.crop_root / "labels"
-        images_dir = self.crop_root / "images"
         for lf in sorted(labels_dir.glob("*.txt")):
+            if allowed is not None and lf.stem not in allowed:
+                continue
             text = lf.read_text().strip()
             if not text:
                 continue
             cls = int(text.split()[0])
-            img = images_dir / f"{lf.stem}.jpg"
-            if not img.exists():
-                raise FileNotFoundError(f"Missing image for {lf}: {img}")
+            img = _find_image(images_dir, lf.stem)
+            if img is None:
+                raise FileNotFoundError(f"Missing image for {lf}")
             self.samples.append((img, cls))
             if limit is not None and len(self.samples) >= limit:
                 break
+
+    def _load_raw_samples(
+        self, root: Path, split: str | None, seed: int, test_split: float, val_split: float, limit: int | None
+    ) -> None:
+        images_dir = root / "images"
+        labels_dir = root / "labels"
+        if not images_dir.is_dir() or not labels_dir.is_dir():
+            raise ValueError(f"expected 'images' and 'labels' under {root}")
+
+        #: list of (image_path, pixel_bbox, class)
+        self.samples: list[tuple[Path, tuple[float, float, float, float], int]] = []
+        if split in ("train", "val", "test"):
+            stems = split_image_stems(root, split, seed, test_split, val_split)
+        else:
+            stems = image_stems(root)
+        for stem in stems:
+            image_path = _find_image(images_dir, stem)
+            if image_path is None:
+                continue
+            with Image.open(image_path) as im:
+                img_w, img_h = im.size
+            label_path = labels_dir / f"{stem}.txt"
+            for line in label_path.read_text().splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    cls, cx, cy, w, h = parse_label_line(line)
+                except ValueError:
+                    continue
+                box = _padded_box(cx, cy, w, h, img_w, img_h, self.pad)
+                if (box[2] - box[0]) < self.min_size or (box[3] - box[1]) < self.min_size:
+                    continue
+                self.samples.append((image_path, box, cls))
+                if limit is not None and len(self.samples) >= limit:
+                    return
 
     def __len__(self) -> int:
         return len(self.samples)
 
     def __getitem__(self, idx: int) -> tuple[Tensor, int]:
-        img_path, cls = self.samples[idx]
-        image = Image.open(img_path).convert("RGB")
+        sample = self.samples[idx]
+        if len(sample) == 2:
+            img_path, cls = sample
+            with Image.open(img_path) as im:
+                crop = im.convert("RGB")
+        else:
+            img_path, box, cls = sample
+            with Image.open(img_path) as im:
+                box = (int(round(box[0])), int(round(box[1])), int(round(box[2])), int(round(box[3])))
+                if box[2] <= box[0] or box[3] <= box[1]:
+                    raise RuntimeError(f"degenerate crop for {img_path}")
+                crop = im.convert("RGB").crop(box)
         if self.transform is not None:
-            image = self.transform(image)
-        return image, cls
+            crop = self.transform(crop)
+        return crop, cls

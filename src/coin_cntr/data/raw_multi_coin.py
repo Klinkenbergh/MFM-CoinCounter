@@ -26,6 +26,7 @@ from torch import Tensor
 from torch.utils.data import Dataset
 
 from coin_cntr.data.crop import parse_label_line
+from coin_cntr.data.split import image_stems, split_image_stems
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
@@ -61,6 +62,13 @@ class RawMultiCoinSegmentationDataset(Dataset):
         ``(image_tensor, patch_labels)``.
     limit:
         Cap the number of images (for quick smoke tests).
+    split:
+        Which split to use: ``"train"``, ``"val"``, ``"test"`` or ``None`` (all
+        images). The split is computed at the *image* level in-memory from
+        ``seed`` (see :mod:`coin_cntr.data.split`), so coins from the same source
+        image stay together.
+    seed, test_split, val_split:
+        Deterministic in-memory split parameters.
     min_size:
         Skip coins whose axis-aligned box is smaller than this in either dimension.
     """
@@ -71,10 +79,18 @@ class RawMultiCoinSegmentationDataset(Dataset):
         transform=None,
         limit: int | None = None,
         *,
+        split: str | None = None,
+        seed: int = 0,
+        test_split: float = 0.2,
+        val_split: float = 0.2,
         min_size: int = 1,
     ):
         self.transform = transform
         self.min_size = min_size
+        self.split = split
+        self.seed = seed
+        self.test_split = test_split
+        self.val_split = val_split
         root = Path(root)
         self.images_dir = root / "images"
         self.labels_dir = root / "labels"
@@ -86,7 +102,15 @@ class RawMultiCoinSegmentationDataset(Dataset):
         self._load_samples(limit)
 
     def _load_samples(self, limit: int | None) -> None:
+        if self.split in ("train", "val", "test"):
+            stems = set(split_image_stems(
+                self.images_dir.parent, self.split, self.seed, self.test_split, self.val_split
+            ))
+        else:
+            stems = set(image_stems(self.images_dir.parent))
         for lf in sorted(self.labels_dir.glob("*.txt")):
+            if lf.stem not in stems:
+                continue
             image_path = _find_image(self.images_dir, lf.stem)
             if image_path is None:
                 continue

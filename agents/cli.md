@@ -30,7 +30,13 @@ Fit a model and write checkpoints.
 uv run coin_cntr dino-single train \
   --epochs 10 --img-size 160 --batch-size 16 --lr 0.01
 
-# Segmentation model (full multi-coin images, per-patch labels)
+# Segmentation model (full multi-coin images, per-patch labels). Defaults to the
+# raw euro-coins-dataset with the same deterministic image-level split as
+# dino-single, so both models see the same train/val/test images.
+uv run coin_cntr dino-seg train \
+  --epochs 10 --img-size 160 --batch-size 16 --lr 0.01
+
+# ...or train on a Roboflow OBB split (which has its own train/valid/test folders)
 uv run coin_cntr dino-seg train \
   --dataset datasets/euro-coin-detection-tfngl \
   --dataset-name euro-coin-segmentation --split train
@@ -40,8 +46,8 @@ Options:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--dataset PATH` | `datasets/euro-coins-dataset/single_coin` | Dataset root. |
-| `--dataset-name NAME` | `single-coin` | Dataset kind from the registry (also `euro-coin-detection`, `euro-coin-segmentation`). |
+| `--dataset PATH` | `datasets/euro-coins-dataset` | Dataset root (the raw multi-coin dataset; single-coin crops are cut on the fly). |
+| `--dataset-name NAME` | task default | Dataset kind from the registry. Defaults to `single-coin` for classification and `euro-coin-raw-segmentation` for segmentation (also `euro-coin-detection`, `euro-coin-segmentation`). |
 | `--split NAME` | — | Split to read for datasets with `train/`/`valid/`/`test/` (e.g. `test`). |
 | `--backbone NAME` | model default | Backbone variant (`dinov3-vits16`, `dinov3-vitb16`, `dinov3-vitl16`). If set, `--out` defaults to `models/trained/<model>-<backbone>`. |
 | `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. With `--backbone`, defaults to that variant's `model.safetensors`. |
@@ -49,7 +55,8 @@ Options:
 | `--batch-size N` | `16` | Batch size. |
 | `--epochs N` | `1` | Number of epochs (for `--resume`, the checkpoint's plan). |
 | `--lr X` | `1e-3` | Learning rate (head). |
-| `--val-split X` | `0.2` | Validation fraction. |
+| `--val-split X` | `0.2` | Validation fraction (of the non-test pool, at the image level). |
+| `--test-split X` | `0.2` | Test fraction held out from the raw dataset (at the image level, before single-coin cropping). |
 | `--limit N` | — | Cap samples (quick tests). |
 | `--unfreeze-backbone` | off | Also train the backbone at `lr * 0.1`. |
 | `--seed N` | `0` | Random seed. |
@@ -73,7 +80,7 @@ Options: same common options as `train` (`--dataset`, `--dataset-name`,
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--checkpoint PATH` | latest in `--out` | Specific checkpoint to load. |
-| `--test` | off | Evaluate the whole dataset as a test set (no train/val split). Use with `--dataset-name euro-coin-detection --split test` for held-out evaluation. |
+| `--test` | off | Evaluate the held-out **test** split. For raw datasets this is the deterministic image-level `test` split; for folder-based datasets it evaluates the whole selected split. |
 
 ## Examples
 
@@ -89,8 +96,11 @@ uv run coin_cntr dino-single train --epochs 10 --save-best
 # models/trained/dino-single-dinov3-vitl16 by default)
 uv run coin_cntr dino-single train --backbone dinov3-vitl16 --epochs 10 --save-best
 
-# Evaluate the latest checkpoint
+# Evaluate the latest checkpoint on the deterministic validation split
 uv run coin_cntr dino-single eval
+
+# Evaluate on the deterministic held-out test split (image level, seed 0)
+uv run coin_cntr dino-single eval --test
 
 # Evaluate on a held-out Roboflow OBB test split (no train/val split)
 uv run coin_cntr dino-single eval \

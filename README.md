@@ -20,25 +20,28 @@ Download the vitb16_pretrain checkpoint to this path: `models/dinov3_src/dinov3_
 
 Optionally, a second dataset `datasets/euro-coin-detection-tfngl` from https://universe.roboflow.com/euro-currency/euro-coin-detection-tfngl
 (this dir should contain `test`, `train` and `valid` subdirs; Pick YoloV5 OBB as type).
-This is currently only used as a test dataset, cause the previous dataset is small and reaches high accuracy. This
-dataset has a proper test/train/val split (for the previous one, we made our own on the fly but that's not the
-proper way to do it).
+This is an additional held-out dataset. The `euro-coins-dataset` now has a
+proper **deterministic, image-level** train/val/test split (computed in-memory
+from a fixed seed, so two coins from the same image never land in different
+splits) — see `src/coin_cntr/data/split.py`.
 
 # Usage
 The package ships a `coin_cntr` CLI (run through `uv`). Here are a few common commands:
 
 ```shell
-# Cut the raw multi-coin dataset into single-coin crops
-uv run coin_cntr crop --dataset datasets/euro-coins-dataset
-
-# Train the dino-single model (linear probing on a frozen DINOv3 backbone)
+# Train the dino-single model (linear probing on a frozen DINOv3 backbone).
+# Defaults to the raw euro-coins-dataset; single-coin crops are cut on the fly
+# in memory and split deterministically at the image level.
 uv run coin_cntr dino-single train --epochs 10
 
 # Keep only the best checkpoint instead of one per epoch
 uv run coin_cntr dino-single train --epochs 10 --save-best
 
-# Evaluate the latest checkpoint
+# Evaluate the latest checkpoint on the deterministic validation split
 uv run coin_cntr dino-single eval
+
+# Evaluate on the deterministic held-out test split (image level, seed 0)
+uv run coin_cntr dino-single eval --test
 
 # Evaluate on the held-out Roboflow test split (a different dataset)
 uv run coin_cntr dino-single eval \
@@ -51,10 +54,13 @@ uv run coin_cntr --help
 ```
 
 Useful flags: `--dataset-name` selects the dataset kind from the registry
-(`single-coin` or `euro-coin-detection`), `--split` picks a `train`/`valid`/`test`
-directory, and `--test` evaluates the whole dataset as a test set (no train/val
-split). Checkpoints store the per-epoch training/validation history, so the
-learning curves can be re-drawn on load without re-training.
+(`single-coin` for classification, `euro-coin-raw-segmentation` for
+segmentation, `euro-coin-detection`/`euro-coin-segmentation` for the Roboflow
+splits), `--split` picks a `train`/`valid`/`test` directory, `--test-split`/`
+--val-split` set the deterministic image-level split fractions, and `--test`
+evaluates the held-out test split. Checkpoints store the per-epoch
+training/validation history, so the learning curves can be re-drawn on load
+without re-training.
 
 To execute the notebook, run
 ```shell
