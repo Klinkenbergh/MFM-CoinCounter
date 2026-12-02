@@ -26,6 +26,7 @@ from coin_cntr.config import (
     DEFAULT_DATASET,
     DEFAULT_DINOV3_WEIGHTS,
     TrainConfig,
+    default_weights_for_backbone,
     trained_dir,
 )
 from coin_cntr.data import (
@@ -91,10 +92,24 @@ def _metric_label(model_name: str) -> str:
     return "iou" if get_model(model_name).task == "segmentation" else "acc"
 
 
+def _default_out_dir(model_name: str, backbone: str | None) -> Path:
+    """Default checkpoint directory, namespaced by backbone variant.
+
+    When a backbone variant other than the model's default is selected, its
+    checkpoints are written to ``models/trained/<model>-<backbone>`` so they do
+    not overwrite the model's default run.
+    """
+    spec_backbone = get_model(model_name).backbone
+    if backbone is not None and backbone != spec_backbone:
+        return trained_dir(f"{model_name}-{backbone}")
+    return trained_dir(model_name)
+
+
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dataset", type=Path, default=None, help=f"Dataset root (default: {DEFAULT_DATASET}).")
     parser.add_argument("--dataset-name", type=str, default=None, help="Dataset kind from the registry (default: single-coin).")
     parser.add_argument("--split", type=str, default=None, help="Split to read for datasets with train/valid/test folders (e.g. test).")
+    parser.add_argument("--backbone", type=str, default=None, help="Backbone variant (e.g. dinov3-vits16 / dinov3-vitb16 / dinov3-vitl16). Default: the model's default backbone.")
     parser.add_argument("--img-size", type=int, default=None, help="Input resolution (default: 224).")
     parser.add_argument("--batch-size", type=int, default=None, help="Batch size (default: 16).")
     parser.add_argument("--limit", type=int, default=None, help="Cap the number of samples (quick tests).")
@@ -129,9 +144,17 @@ def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -
         value = getattr(args, name, None)
         return value if value is not None else default
 
+    backbone = pick("backbone", src.backbone)
+    weights = pick("weights", src.weights)
+    # If a specific backbone variant was requested but no explicit weights were
+    # given, use that variant's default pretrained weights.
+    if getattr(args, "backbone", None) is not None and getattr(args, "weights", None) is None:
+        weights = default_weights_for_backbone(backbone)
+
     return TrainConfig(
         dataset=pick("dataset", src.dataset),
-        weights=pick("weights", src.weights),
+        weights=weights,
+        backbone=backbone,
         img_size=pick("img_size", src.img_size),
         batch_size=pick("batch_size", src.batch_size),
         epochs=pick("epochs", src.epochs),
@@ -144,20 +167,24 @@ def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -
 
 
 def _cmd_train(args, model_name: str) -> int:
-    out_dir = args.out or trained_dir(model_name)
-
     # ---- Resolve whether we resume from a saved checkpoint -----------------
     resume_ckpt = None
     if args.resume:
-        resume_path = latest_checkpoint(out_dir)
+        # The default output dir depends on the requested backbone variant, which
+        # we only know after parsing the config. For resume, default to the
+        # model's base dir (the config is read from the checkpoint below).
+        resume_dir = args.out or _default_out_dir(model_name, args.backbone)
+        resume_path = latest_checkpoint(resume_dir)
         if resume_path is None:
-            print(f"[train] --resume requested but no checkpoint found in {out_dir}", file=sys.stderr)
+            print(f"[train] --resume requested but no checkpoint found in {resume_dir}", file=sys.stderr)
             return 1
         resume_ckpt = load_checkpoint(resume_path, torch.device("cpu"))
         print(f"[train] resuming from {resume_path} (epoch {resume_ckpt['epoch']})")
 
     base_config = TrainConfig.from_dict(resume_ckpt["config"]) if resume_ckpt else None
     config = _parse_into_config(args, model_name, base=base_config)
+
+    out_dir = args.out or _default_out_dir(model_name, config.backbone)
 
     device = _resolve_device(args.device)
     _set_seed(config.seed)
@@ -211,7 +238,7 @@ def _cmd_train(args, model_name: str) -> int:
 
 
 def _cmd_eval(args, model_name: str) -> int:
-    out_dir = args.out or trained_dir(model_name)
+    out_dir = args.out or _default_out_dir(model_name, args.backbone)
     if args.checkpoint is not None:
         ckpt_path = args.checkpoint
     else:

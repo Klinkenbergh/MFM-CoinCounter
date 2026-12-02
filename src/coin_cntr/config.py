@@ -7,15 +7,49 @@ from pathlib import Path
 
 # Default dataset root for the single-coin crops.
 DEFAULT_DATASET = Path("datasets/euro-coins-dataset/single_coin")
-# Default DINOv3 pretrained checkpoint.
+# Default DINOv3 pretrained checkpoint (legacy Meta ``.pth``, backward compatible).
 DEFAULT_DINOV3_WEIGHTS = Path(
     "models/dinov3_src/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth"
 )
+
+# Backbone name -> default pretrained weights (official HuggingFace safetensors).
+DINOV3_WEIGHTS_BY_BACKBONE = {
+    "dinov3-vits16": Path("models/dinov3_src/dinov3-vits16-pretrain-lvd1689m/model.safetensors"),
+    "dinov3-vitb16": Path("models/dinov3_src/dinov3-vitb16-pretrain-lvd1689m/model.safetensors"),
+    "dinov3-vitl16": Path("models/dinov3_src/dinov3-vitl16-pretrain-lvd1689m/model.safetensors"),
+}
 
 
 def trained_dir(model_name: str) -> Path:
     """Return the default output directory for a model: ``models/trained/<NAME>``."""
     return Path("models/trained") / model_name
+
+
+def default_weights_for_backbone(backbone: str | None) -> Path | None:
+    """Return the default pretrained weights for a backbone name.
+
+    Unknown backbone names fall back to the legacy DINOv3-B ``.pth`` checkpoint.
+    ``None`` (no explicit backbone) also falls back to the default checkpoint.
+    """
+    if backbone is None:
+        return DEFAULT_DINOV3_WEIGHTS
+    return DINOV3_WEIGHTS_BY_BACKBONE.get(backbone, DEFAULT_DINOV3_WEIGHTS)
+
+
+def infer_backbone_from_weights(weights_path: Path | None) -> str | None:
+    """Infer the backbone name from a weights path that names a DINOv3 variant.
+
+    Useful when ``--weights`` points at a variant's safetensor directory but
+    ``--backbone`` was not given (e.g. ``.../dinov3-vitl16.../model.safetensors``).
+    Returns ``None`` when the path does not name a known variant.
+    """
+    if weights_path is None:
+        return None
+    s = str(weights_path)
+    for name in DINOV3_WEIGHTS_BY_BACKBONE:
+        if name in s:
+            return name
+    return None
 
 
 @dataclass
@@ -30,6 +64,9 @@ class TrainConfig:
 
     dataset: Path = DEFAULT_DATASET
     weights: Path | None = DEFAULT_DINOV3_WEIGHTS
+    # Backbone variant name (key into the backbone registry). ``None`` means
+    # "use the model's default backbone" (e.g. ``dinov3-vitb16``).
+    backbone: str | None = None
     img_size: int = 224
     batch_size: int = 16
     epochs: int = 1

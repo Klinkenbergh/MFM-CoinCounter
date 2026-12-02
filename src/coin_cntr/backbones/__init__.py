@@ -45,8 +45,9 @@ def available_backbones() -> list[str]:
     return sorted(_BACKBONES)
 
 
-# Register the built-in backbones.
-register_backbone("dinov3-vitb16")(dinov3.build)
+# Register the built-in backbones (one per DINOv3 size).
+for _name, _timm_model in dinov3.DINOV3_MODELS.items():
+    register_backbone(_name)(dinov3.make_build(_timm_model))
 
 __all__ = [
     "Backbone",

@@ -22,7 +22,7 @@ produced (e.g. mean-pool patch tokens, or a detection-head feature map).
 Backbones are registered by short name in `src/coin_cntr/backbones/__init__.py`:
 
 ```python
-register_backbone("dinov3-vitb16")(dinov3.build)
+register_backbone("dinov3-vitb16")(dinov3.make_build("vit_base_patch16_dinov3"))
 ```
 
 The factory signature is `(weights_path: Path | None, device) -> Backbone`.
@@ -30,20 +30,40 @@ The factory signature is `(weights_path: Path | None, device) -> Backbone`.
 
 ## Current backbones
 
-### `dinov3-vitb16`
+DINOv3 is provided by `timm` (`timm.create_model("vit_*_patch16_dinov3")`,
+DINOv3 support since timm v1.0.20). Three sizes are registered in
+`backbones/dinov3.py` (see `DINOV3_MODELS`):
 
-DINOv3 ViT-B/16, provided by `timm` (`timm.create_model("vit_base_patch16_dinov3")`,
-DINOv3 support since timm v1.0.20). Defined in `backbones/dinov3.py`.
+| Backbone name   | timm model                | embed dim |
+|-----------------|---------------------------|-----------|
+| `dinov3-vits16` | `vit_small_patch16_dinov3`| 384       |
+| `dinov3-vitb16` | `vit_base_patch16_dinov3` | 768       |
+| `dinov3-vitl16` | `vit_large_patch16_dinov3`| 1024      |
 
-- Loads the Meta checkpoint
-  `models/dinov3_src/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth` into the timm
-  model via a small key mapping (`storage_tokens → reg_token`,
-  `blocks.N.ls1.gamma → gamma_1`, `blocks.N.ls2.gamma → gamma_2`).
-- Dropped keys (unused/zero/recomputed): `mask_token`, `rope_embed.periods`,
-  `attn.qkv.bias`/`bias_mask` (the non-`qkvb` timm variant is used because the
-  original QKV biases are all zero).
-- `forward_features` returns `[B, 1 + 4 + HW, 768]`; the CLS token is index `0`
-  (used as `embed`).
+All three use the non-`qkvb` timm variant (the original QKV biases are zero).
+
+### Weight formats
+
+`build` auto-detects the checkpoint format from the file extension:
+
+- **HuggingFace `safetensors`** (the official DINOv3 release, `DINOv3ViTModel`):
+  a directory with `model.safetensors` + `config.json`. The HF keys are mapped
+  onto the timm model:
+  * `embeddings.cls_token → cls_token`, `embeddings.register_tokens → reg_token`,
+    `embeddings.patch_embeddings.{weight,bias} → patch_embed.proj.{weight,bias}`.
+  * `layer.N.attention.{q,k,v}_proj.weight` are concatenated into
+    `blocks.N.attn.qkv.weight`; `o_proj.{weight,bias} → attn.proj.{weight,bias}`.
+  * `layer.N.layer_scale{1,2}.lambda1 → blocks.N.gamma_{1,2}`,
+    `mlp.{up,down}_proj → mlp.{fc1,fc2}` and the norms map 1:1.
+  * Dropped (unused/zero): `embeddings.mask_token` and the Q/V/K projection
+    biases (the HF Q/V biases are all zero, so the non-`qkvb` timm variant is used).
+- **Meta `.pth`** (the original DINOv3 release) for backward compatibility, via a
+  small key mapping (`storage_tokens → reg_token`,
+  `blocks.N.ls1.gamma → gamma_1`, `blocks.N.ls2.gamma → gamma_2`) and the same
+  dropped keys.
+
+- `forward_features` returns `[B, 1 + 4 + HW, D]`; the CLS token is index `0`
+  (used as `embed`), and `embed_dim` is `D` (384/768/1024).
 
 ## Adding a new backbone
 

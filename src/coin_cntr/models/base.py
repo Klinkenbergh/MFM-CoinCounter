@@ -18,7 +18,7 @@ import torch
 from torch import Tensor, nn
 
 from coin_cntr.backbones import build_backbone
-from coin_cntr.config import TrainConfig
+from coin_cntr.config import TrainConfig, infer_backbone_from_weights
 
 
 @dataclass(frozen=True)
@@ -114,7 +114,11 @@ def build_model(name: str, config: TrainConfig, device: torch.device) -> nn.Modu
     if spec.build is not None:
         return spec.build(config, device).to(device)
 
-    backbone = build_backbone(spec.backbone, config.weights, device)
+    # Prefer an explicit ``--backbone``; otherwise infer the variant from the
+    # weights path (e.g. a safetensor dir that names the variant); otherwise use
+    # the model's default backbone.
+    backbone_name = config.backbone or infer_backbone_from_weights(config.weights) or spec.backbone
+    backbone = build_backbone(backbone_name, config.weights, device)
     model = CoinClassifier(
         backbone, num_classes=spec.num_classes, freeze=not config.unfreeze_backbone
     )

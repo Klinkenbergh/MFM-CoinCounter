@@ -22,7 +22,15 @@ from coin_cntr.checkpoint import (
     save_checkpoint,
 )
 from coin_cntr.cli import main
-from coin_cntr.config import DEFAULT_DATASET, DEFAULT_DINOV3_WEIGHTS, TrainConfig, trained_dir
+from coin_cntr.config import (
+    DEFAULT_DATASET,
+    DEFAULT_DINOV3_WEIGHTS,
+    DINOV3_WEIGHTS_BY_BACKBONE,
+    TrainConfig,
+    default_weights_for_backbone,
+    infer_backbone_from_weights,
+    trained_dir,
+)
 from coin_cntr.data import (
     CLASS_NAMES,
     CropSummary,
@@ -70,15 +78,18 @@ __all__ = [
     "crop_dataset",
     "DEFAULT_DATASET",
     "DEFAULT_DINOV3_WEIGHTS",
+    "default_weights_for_backbone",
     "DENOM_TO_INDEX",
     "DinoSegmentation",
     "DINOV3_PATCH_SIZE",
+    "DINOV3_WEIGHTS_BY_BACKBONE",
     "EuroCoinDetectionDataset",
     "fit",
     "get_dataset",
     "get_model",
     "IMAGENET_MEAN",
     "IMAGENET_STD",
+    "infer_backbone_from_weights",
     "latest_checkpoint",
     "load_checkpoint",
     "main",

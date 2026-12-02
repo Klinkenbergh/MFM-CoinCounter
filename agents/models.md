@@ -51,12 +51,16 @@ made trainable; otherwise they are frozen (linear probing).
 
 ### `dino-single` (in `src/coin_cntr/models/single_coin.py`)
 
-- **Backbone:** `dinov3-vitb16` (DINOv3 ViT-B/16 via `timm`, see `backbones.md`).
-- **Head:** `nn.Linear(768, 8)`.
+- **Backbone:** `dinov3-vitb16` by default (DINOv3 ViT-B/16 via `timm`, see
+  `backbones.md`). The size can be overridden with `--backbone
+  dinov3-vits16|dinov3-vitb16|dinov3-vitl16`; the head adapts automatically
+  because it is built from `backbone.embed_dim`.
+- **Head:** `nn.Linear(embed_dim, 8)` — `embed_dim` is 384/768/1024 for the
+  small/base/large backbones.
 - **Task:** 8-way classification of a single-coin crop. Each crop's YOLO label is
   `class 0.5 0.5 1.0 1.0` (the coin fills the crop), so "detecting the type"
   reduces to classification on the CLS token.
-- **Result (linear probing, 10 epochs):** val acc 0.970 (65/67).
+- **Result (linear probing, 10 epochs, base):** val acc 0.970 (65/67).
 
 ### `dino-seg` (in `src/coin_cntr/models/segmentation.py`)
 

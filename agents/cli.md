@@ -43,7 +43,8 @@ Options:
 | `--dataset PATH` | `datasets/euro-coins-dataset/single_coin` | Dataset root. |
 | `--dataset-name NAME` | `single-coin` | Dataset kind from the registry (also `euro-coin-detection`, `euro-coin-segmentation`). |
 | `--split NAME` | — | Split to read for datasets with `train/`/`valid/`/`test/` (e.g. `test`). |
-| `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. |
+| `--backbone NAME` | model default | Backbone variant (`dinov3-vits16`, `dinov3-vitb16`, `dinov3-vitl16`). If set, `--out` defaults to `models/trained/<model>-<backbone>`. |
+| `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. With `--backbone`, defaults to that variant's `model.safetensors`. |
 | `--img-size N` | `224` | Input resolution. |
 | `--batch-size N` | `16` | Batch size. |
 | `--epochs N` | `1` | Number of epochs (for `--resume`, the checkpoint's plan). |
@@ -82,6 +83,11 @@ uv run coin_cntr dino-single train --limit 24 --epochs 1 --img-size 128
 
 # Full linear-probing run, keep only the best checkpoint
 uv run coin_cntr dino-single train --epochs 10 --save-best
+
+# Train the same single-coin classifier on a different backbone size
+# (weights default to that variant's HuggingFace safetensors; checkpoints go to
+# models/trained/dino-single-dinov3-vitl16 by default)
+uv run coin_cntr dino-single train --backbone dinov3-vitl16 --epochs 10 --save-best
 
 # Evaluate the latest checkpoint
 uv run coin_cntr dino-single eval

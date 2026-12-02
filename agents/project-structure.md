@@ -38,7 +38,7 @@ src/coin_cntr/
 ├── backbones/
 │   ├── __init__.py      # Backbone registry + `build_backbone`.
 │   ├── base.py          # `Backbone` adapter (uniform `embed`/`forward_features`).
-│   └── dinov3.py        # DINOv3 ViT-B/16 via `timm` + checkpoint loader.
+│   └── dinov3.py        # DINOv3 (S/B/L) via `timm` + safetensors/Meta loaders.
 ├── models/
 │   ├── __init__.py      # Model registry; imports model modules so they self-register.
 │   ├── base.py          # `ModelSpec`, `CoinClassifier`, `build_model`.
