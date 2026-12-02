@@ -15,6 +15,11 @@ file under `src/coin_cntr/data/` and is registered by name in
   YOLOv5-OBB splits, but read as **full images** (several coins per image) with a
   per-patch label map. This is what the `dino-seg` segmentation model is trained
   on.
+* **euro-coin-raw-segmentation** (`data/raw_multi_coin.py`) — like
+  `euro-coin-segmentation`, but reads a **raw multi-coin dataset** (plain YOLO
+  boxes in `images/` + `labels/`, **no** `train/`/`valid/`/`test/` split folders)
+  such as the original `euro-coins-dataset`. Used to evaluate `dino-seg` on the
+  original dataset as a **second, fully held-out validation set**.
 
 `data/crop.py` cuts a raw multi-coin YOLO dataset into single-coin crops.
 
@@ -133,6 +138,32 @@ uv run coin_cntr dino-seg train \
   --dataset datasets/euro-coin-detection-tfngl \
   --dataset-name euro-coin-segmentation \
   --split train
+```
+
+## `RawMultiCoinSegmentationDataset`
+
+`RawMultiCoinSegmentationDataset(root, transform=None, limit=None, *, min_size=1)`
+reads a **raw multi-coin dataset** — `images/` + `labels/` at the dataset root,
+one plain YOLO box per line (`class cx cy w h`, normalized), and **no** split
+folders. It is used for the original `euro-coins-dataset`
+(`datasets/euro-coins-dataset`).
+
+Like `MultiCoinSegmentationDataset`, it returns full images plus a `[grid, grid]`
+patch label map. Each YOLO box is converted to an axis-aligned rectangle, then
+rasterized and majority-pooled down to the patch grid by `SegmentationTransform`.
+The YOLO class indices are the canonical denomination indices (`0..7` in
+`CLASS_NAMES` order), so the labels are directly comparable with the other
+datasets.
+
+Requires a `SegmentationTransform` (pass
+`transform=build_segmentation_transforms(img_size)`). Use it to evaluate the
+segmentation model on the original dataset as a second validation set:
+
+```bash
+uv run coin_cntr dino-seg eval \
+  --dataset datasets/euro-coins-dataset \
+  --dataset-name euro-coin-raw-segmentation \
+  --test
 ```
 
 ## Adding a new dataset

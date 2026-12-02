@@ -29,6 +29,7 @@ from coin_cntr.data.euro_coin_detection import (
     EuroCoinDetectionDataset,
 )
 from coin_cntr.data.multi_coin import MultiCoinSegmentationDataset
+from coin_cntr.data.raw_multi_coin import RawMultiCoinSegmentationDataset
 from coin_cntr.data.single_coin import SingleCoinDataset
 from coin_cntr.data.transforms import (
     DINOV3_PATCH_SIZE,
@@ -77,6 +78,7 @@ def available_datasets() -> list[str]:
 register_dataset("single-coin")(SingleCoinDataset)
 register_dataset("euro-coin-detection")(EuroCoinDetectionDataset)
 register_dataset("euro-coin-segmentation")(MultiCoinSegmentationDataset)
+register_dataset("euro-coin-raw-segmentation")(RawMultiCoinSegmentationDataset)
 
 __all__ = [
     "bbox_to_pixels",
@@ -93,6 +95,7 @@ __all__ = [
     "IMAGENET_MEAN",
     "IMAGENET_STD",
     "MultiCoinSegmentationDataset",
+    "RawMultiCoinSegmentationDataset",
     "SegmentationTransform",
     "available_datasets",
     "get_dataset",
