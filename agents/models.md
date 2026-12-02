@@ -60,7 +60,9 @@ made trainable; otherwise they are frozen (linear probing).
 - **Task:** 8-way classification of a single-coin crop. Each crop's YOLO label is
   `class 0.5 0.5 1.0 1.0` (the coin fills the crop), so "detecting the type"
   reduces to classification on the CLS token.
-- **Result (linear probing, 10 epochs, base):** val acc 0.970 (65/67).
+- **Result (linear probing, 10 epochs, base, deterministic image-level split
+  `seed=0`, `test_split 0.2`, `val_split 0.2`):** val acc 0.917 (55/60); test acc
+  0.956 (65/68).
 
 ### `dino-seg` (in `src/coin_cntr/models/segmentation.py`)
 

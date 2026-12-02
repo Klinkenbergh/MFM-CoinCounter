@@ -198,28 +198,27 @@ patch tokens); the CLS token used by the linear head is index `0`.
 - **Loss**: cross-entropy.
 - **Input size**: 160 (notebook run).
 
-Full run on the 336-crop dataset, 10 epochs (CPU):
+Full run on the 336-crop dataset, 10 epochs (GPU sandbox, deterministic split):
 
 ```
-epoch  1/10 | train 1.3347 0.587 | val 0.6235 0.776
-epoch  2/10 | train 0.2573 0.937 | val 0.2390 0.940
-epoch  3/10 | train 0.0895 0.989 | val 0.2163 0.955
-epoch  4/10 | train 0.0537 1.000 | val 0.1574 0.955
-epoch  5/10 | train 0.0367 1.000 | val 0.1538 0.955
-epoch  6/10 | train 0.0277 1.000 | val 0.1504 0.955
-epoch  7/10 | train 0.0200 1.000 | val 0.1257 0.970
-epoch  8/10 | train 0.0162 1.000 | val 0.1236 0.955
-epoch  9/10 | train 0.0140 1.000 | val 0.1135 0.970
-epoch 10/10 | train 0.0127 1.000 | val 0.1194 0.955
+epoch  1/10 | train 1.7264 0.466 | val 1.1839 0.600
+epoch  2/10 | train 0.3610 0.875 | val 0.4339 0.850
+epoch  3/10 | train 0.1252 0.981 | val 0.2853 0.883
+epoch  4/10 | train 0.0641 0.986 | val 0.2411 0.917
+epoch  5/10 | train 0.0341 1.000 | val 0.2136 0.917
+epoch  6/10 | train 0.0287 1.000 | val 0.2085 0.917
+epoch  7/10 | train 0.0222 1.000 | val 0.1905 0.917
+epoch  8/10 | train 0.0171 1.000 | val 0.1954 0.917
+epoch  9/10 | train 0.0146 1.000 | val 0.1740 0.917
+epoch 10/10 | train 0.0127 1.000 | val 0.1749 0.917
 ```
 
-**Validation accuracy: 64/67 = 0.955** (3 misclassified).
+**Validation accuracy: 55/60 = 0.917** (5 misclassified).
 
-Small sanity run (64 samples, 2 epochs, CPU):
+Small sanity run (8 samples, 1 epoch, CPU):
 
 ```
-epoch 1/2 | train loss 2.5049 acc 0.212 | val loss 1.6420 acc 0.500
-epoch 2/2 | train loss 0.8555 acc 0.635 | val loss 1.3104 acc 0.583
+epoch 1/1 | train loss 2.0690 acc 0.125 | val loss 2.2719 acc 0.125
 ```
 
 ---
