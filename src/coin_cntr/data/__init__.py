@@ -28,6 +28,7 @@ from coin_cntr.data.euro_coin_detection import (
     DENOM_TO_INDEX,
     EuroCoinDetectionDataset,
 )
+from coin_cntr.data.multi_coin import MultiCoinSegmentationDataset
 from coin_cntr.data.single_coin import SingleCoinDataset
 from coin_cntr.data.transforms import IMAGENET_MEAN, IMAGENET_STD, build_transforms
 
@@ -68,6 +69,7 @@ def available_datasets() -> list[str]:
 # Register the built-in datasets.
 register_dataset("single-coin")(SingleCoinDataset)
 register_dataset("euro-coin-detection")(EuroCoinDetectionDataset)
+register_dataset("euro-coin-segmentation")(MultiCoinSegmentationDataset)
 
 __all__ = [
     "bbox_to_pixels",

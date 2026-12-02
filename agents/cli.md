@@ -36,7 +36,7 @@ Options:
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--dataset PATH` | `datasets/euro-coins-dataset/single_coin` | Dataset root. |
-| `--dataset-name NAME` | `single-coin` | Dataset kind from the registry (also `euro-coin-detection`). |
+| `--dataset-name NAME` | `single-coin` | Dataset kind from the registry (also `euro-coin-detection`, `euro-coin-segmentation`). |
 | `--split NAME` | — | Split to read for datasets with `train/`/`valid/`/`test/` (e.g. `test`). |
 | `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. |
 | `--img-size N` | `224` | Input resolution. |

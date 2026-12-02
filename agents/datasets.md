@@ -2,7 +2,7 @@
 
 Datasets live under `datasets/` (git-ignored). Each dataset kind has its own
 file under `src/coin_cntr/data/` and is registered by name in
-`src/coin_cntr/data/__init__.py`. There are two registered kinds:
+`src/coin_cntr/data/__init__.py`. There are three registered kinds:
 
 * **single-coin** (`data/single_coin.py`) — single-coin crops (`images/` +
   `labels/`, one coin per image). This is what the `dino-single` classifier is
@@ -11,6 +11,10 @@ file under `src/coin_cntr/data/` and is registered by name in
   YOLOv5-OBB detection dataset with `train/`/`valid/`/`test/` splits
   (`images/` + `labelTxt/`), each coin annotated as an oriented box. Useful for
   evaluating the single-coin classifier on held-out data.
+* **euro-coin-segmentation** (`data/multi_coin.py`) — the same Roboflow
+  YOLOv5-OBB splits, but read as **full images** (several coins per image) with a
+  per-patch label map. This is what the `dino-seg` segmentation model is trained
+  on.
 
 `data/crop.py` cuts a raw multi-coin YOLO dataset into single-coin crops.
 
@@ -104,6 +108,33 @@ uv run coin_cntr dino-single eval \
 `--dataset-name` selects the registered dataset kind, `--split` picks the split
 directory, and `--test` evaluates the whole split without a train/val split.
 
+## `MultiCoinSegmentationDataset`
+
+`MultiCoinSegmentationDataset(root, split="train", transform=None, limit=None,
+*, min_size=1)` reads a **Roboflow YOLOv5-OBB** split as **full multi-coin
+images** plus a per-patch label map. It reuses `parse_obb_line` /
+`_find_image` from `euro_coin_detection.py`, rasterizes every coin's oriented-box
+corners into a high-resolution class mask, and **majority-pools** it down to the
+patch grid (see `SegmentationTransform` in `data/transforms.py`).
+
+The label space is `num_classes + 1`: index `0` = background and `1..8` = the
+denominations in `CLASS_NAMES` order (so labels are comparable with the other
+datasets). `min_size` skips tiny coins.
+
+Requires a `SegmentationTransform` (pass
+`transform=build_segmentation_transforms(img_size)`), because the target is a
+`[grid, grid]` label map, not a single integer class. `img_size` must be
+divisible by the backbone's patch size (16 for DINOv3 ViT-B/16).
+
+Use it to train/evaluate the segmentation model:
+
+```bash
+uv run coin_cntr dino-seg train \
+  --dataset datasets/euro-coin-detection-tfngl \
+  --dataset-name euro-coin-segmentation \
+  --split train
+```
+
 ## Adding a new dataset
 
 1. Create a new file `src/coin_cntr/data/<name>.py` with a `Dataset` subclass.
@@ -114,4 +145,5 @@ directory, and `--test` evaluates the whole split without a train/val split.
 Keep the `images/` + `labels/` YOLO convention where possible. For multi-coin
 images (several coins per image), a single-class-per-crop dataset is **not**
 suitable — add a dataset that reads all boxes per image and a corresponding
-model/head (see `models.md`).
+model/head (see `models.md`). `MultiCoinSegmentationDataset` is the reference
+implementation of that pattern.
