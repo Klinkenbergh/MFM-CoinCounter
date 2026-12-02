@@ -11,3 +11,7 @@ wheels/
 
 # IDEs
 .idea/
+
+# Local only files
+*.local
+*.local.*
