@@ -29,6 +29,11 @@ Fit a model and write checkpoints.
 ```bash
 uv run coin_cntr dino-single train \
   --epochs 10 --img-size 160 --batch-size 16 --lr 0.01
+
+# Segmentation model (full multi-coin images, per-patch labels)
+uv run coin_cntr dino-seg train \
+  --dataset datasets/euro-coin-detection-tfngl \
+  --dataset-name euro-coin-segmentation --split train
 ```
 
 Options:

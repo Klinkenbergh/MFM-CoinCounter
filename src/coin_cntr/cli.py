@@ -28,7 +28,13 @@ from coin_cntr.config import (
     TrainConfig,
     trained_dir,
 )
-from coin_cntr.data import build_dataset, build_transforms, crop_dataset, get_dataset
+from coin_cntr.data import (
+    build_dataset,
+    build_segmentation_transforms,
+    build_transforms,
+    crop_dataset,
+    get_dataset,
+)
 from coin_cntr.models import available_models, build_model, get_model
 from coin_cntr.training import fit, validate
 
@@ -73,6 +79,18 @@ def _set_seed(seed: int) -> None:
     np.random.seed(seed)
 
 
+def _task_transform(model_name: str, img_size: int):
+    """Build the dataset transform matching the model's task."""
+    if get_model(model_name).task == "segmentation":
+        return build_segmentation_transforms(img_size)
+    return build_transforms(img_size)
+
+
+def _metric_label(model_name: str) -> str:
+    """Metric name reported in output: ``'acc'`` or ``'iou'``."""
+    return "iou" if get_model(model_name).task == "segmentation" else "acc"
+
+
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dataset", type=Path, default=None, help=f"Dataset root (default: {DEFAULT_DATASET}).")
     parser.add_argument("--dataset-name", type=str, default=None, help="Dataset kind from the registry (default: single-coin).")
@@ -93,7 +111,7 @@ def _add_train_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--unfreeze-backbone", action="store_true", help="Also train the backbone (at lr * 0.1).")
     parser.add_argument("--seed", type=int, default=None, help="Random seed (default: 0).")
     parser.add_argument("--save-frozen-backbone", action="store_true", help="Include the frozen backbone in checkpoints (otherwise loaded from the weights file).")
-    parser.add_argument("--save-best", action="store_true", help="Save only the best-validation-accuracy checkpoint (best.pt) instead of one per epoch.")
+    parser.add_argument("--save-best", action="store_true", help="Save only the best-validation-metric checkpoint (best.pt) instead of one per epoch.")
     parser.add_argument("--resume", action="store_true", help="Resume from the latest checkpoint in the output dir.")
 
 
@@ -157,13 +175,13 @@ def _cmd_train(args, model_name: str) -> int:
     dataset = _build_dataset(
         dataset_name,
         config.dataset,
-        build_transforms(config.img_size),
+        _task_transform(model_name, config.img_size),
         config.limit,
         args.split,
     )
     if len(dataset) == 0:
         raise RuntimeError(f"No samples found in {config.dataset}")
-    print(f"[data] {len(dataset)} crops from {config.dataset} ({dataset_name})")
+    print(f"[data] {len(dataset)} samples from {config.dataset} ({dataset_name})")
     train_loader, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
     print(f"[data] train: {len(train_loader.dataset)} | val: {len(val_loader.dataset)}")
 
@@ -183,9 +201,11 @@ def _cmd_train(args, model_name: str) -> int:
         save_frozen_backbone=args.save_frozen_backbone,
         save_best=args.save_best,
     )
-    if history["val_acc"]:
-        best_epoch = int(np.argmax(history["val_acc"])) + start_epoch
-        print(f"[train] best val acc {max(history['val_acc']):.3f} at epoch {best_epoch}")
+    metric_key = _metric_label(model_name)
+    metric_vals = history.get(f"val_{metric_key}", [])
+    if metric_vals:
+        best_epoch = int(np.argmax(metric_vals)) + start_epoch
+        print(f"[train] best val {metric_key} {max(metric_vals):.3f} at epoch {best_epoch}")
     print(f"[train] checkpoints written to {out_dir}")
     return 0
 
@@ -216,24 +236,31 @@ def _cmd_eval(args, model_name: str) -> int:
     dataset = _build_dataset(
         dataset_name,
         config.dataset,
-        build_transforms(config.img_size),
+        _task_transform(model_name, config.img_size),
         config.limit,
         args.split,
     )
     if len(dataset) == 0:
         raise RuntimeError(f"No samples found in {config.dataset}")
 
+    metric_key = _metric_label(model_name)
     criterion = torch.nn.CrossEntropyLoss()
     if args.test:
         test_loader = DataLoader(dataset, batch_size=config.batch_size, shuffle=False, num_workers=0)
-        test_loss, test_acc = validate(model, test_loader, criterion, device)
-        print(f"[eval] test loss {test_loss:.4f} | test acc {test_acc:.3f} "
-              f"({int(test_acc * len(test_loader.dataset))}/{len(test_loader.dataset)})")
+        test_loss, test_metric = validate(model, test_loader, criterion, device)
+        if metric_key == "acc":
+            print(f"[eval] test loss {test_loss:.4f} | test acc {test_metric:.3f} "
+                  f"({int(test_metric * len(test_loader.dataset))}/{len(test_loader.dataset)})")
+        else:
+            print(f"[eval] test loss {test_loss:.4f} | test {metric_key} {test_metric:.3f}")
     else:
         _, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
-        val_loss, val_acc = validate(model, val_loader, criterion, device)
-        print(f"[eval] val loss {val_loss:.4f} | val acc {val_acc:.3f} "
-              f"({int(val_acc * len(val_loader.dataset))}/{len(val_loader.dataset)})")
+        val_loss, val_metric = validate(model, val_loader, criterion, device)
+        if metric_key == "acc":
+            print(f"[eval] val loss {val_loss:.4f} | val acc {val_metric:.3f} "
+                  f"({int(val_metric * len(val_loader.dataset))}/{len(val_loader.dataset)})")
+        else:
+            print(f"[eval] val loss {val_loss:.4f} | val {metric_key} {val_metric:.3f}")
     return 0
 
 

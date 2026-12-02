@@ -15,12 +15,15 @@ from coin_cntr.models.base import (
     get_model,
     register_model,
 )
+from coin_cntr.models.segmentation import DinoSegmentation
+from coin_cntr.models import segmentation  # noqa: F401  (registers the model)
 from coin_cntr.models import single_coin  # noqa: F401  (registers the model)
 
 __all__ = [
     "available_models",
     "build_model",
     "CoinClassifier",
+    "DinoSegmentation",
     "get_model",
     "ModelSpec",
     "register_model",

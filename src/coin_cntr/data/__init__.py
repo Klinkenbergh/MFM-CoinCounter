@@ -30,7 +30,14 @@ from coin_cntr.data.euro_coin_detection import (
 )
 from coin_cntr.data.multi_coin import MultiCoinSegmentationDataset
 from coin_cntr.data.single_coin import SingleCoinDataset
-from coin_cntr.data.transforms import IMAGENET_MEAN, IMAGENET_STD, build_transforms
+from coin_cntr.data.transforms import (
+    DINOV3_PATCH_SIZE,
+    IMAGENET_MEAN,
+    IMAGENET_STD,
+    SegmentationTransform,
+    build_segmentation_transforms,
+    build_transforms,
+)
 
 #: name -> factory(root, **kwargs) -> Dataset
 _DATASETS: dict[str, Callable[..., Dataset]] = {}
@@ -74,15 +81,19 @@ register_dataset("euro-coin-segmentation")(MultiCoinSegmentationDataset)
 __all__ = [
     "bbox_to_pixels",
     "build_dataset",
+    "build_segmentation_transforms",
     "build_transforms",
     "clamp",
     "CLASS_NAMES",
     "CropSummary",
     "crop_dataset",
     "DENOM_TO_INDEX",
+    "DINOV3_PATCH_SIZE",
     "EuroCoinDetectionDataset",
     "IMAGENET_MEAN",
     "IMAGENET_STD",
+    "MultiCoinSegmentationDataset",
+    "SegmentationTransform",
     "available_datasets",
     "get_dataset",
     "parse_label_line",

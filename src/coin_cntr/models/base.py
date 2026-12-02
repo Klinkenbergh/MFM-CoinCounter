@@ -35,6 +35,10 @@ class ModelSpec:
         Key into the backbone registry (e.g. ``"dinov3-vitb16"``).
     num_classes:
         Number of output classes.
+    task:
+        The task type, ``"classification"`` or ``"segmentation"``. This drives
+        the loss/metric used by the training loop and the transform the CLI
+        builds for the dataset.
     build:
         Optional ``(config, device) -> nn.Module`` factory. If omitted,
         :func:`build_model` wraps the backbone in a :class:`CoinClassifier`.
@@ -44,6 +48,7 @@ class ModelSpec:
     description: str
     backbone: str
     num_classes: int
+    task: str = "classification"
     build: Callable[[TrainConfig, torch.device], nn.Module] | None = None
 
 
@@ -54,6 +59,9 @@ class CoinClassifier(nn.Module):
     CLS token for DINOv3). When the backbone is frozen, its forward pass is
     wrapped in ``torch.no_grad()`` for efficiency.
     """
+
+    #: Task tag consumed by the training loop / CLI.
+    task = "classification"
 
     def __init__(self, backbone, num_classes: int = 8, freeze: bool = True):
         super().__init__()

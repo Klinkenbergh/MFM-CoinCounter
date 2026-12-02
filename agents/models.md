@@ -1,9 +1,10 @@
 # Models
 
-A **model** is a backbone + a small head (currently a linear classifier). Each
-model lives in **its own file** under `src/coin_cntr/models/` and registers
-itself by name in the model registry (`src/coin_cntr/models/base.py`). The CLI
-generates one subcommand per registered model.
+A **model** is a backbone + a small head (a linear classifier for
+classification, or a patch-classification head for segmentation). Each model
+lives in **its own file** under `src/coin_cntr/models/` and registers itself by
+name in the model registry (`src/coin_cntr/models/base.py`). The CLI generates
+one subcommand per registered model.
 
 ## How a model is defined
 
@@ -17,8 +18,14 @@ class ModelSpec:
     description: str   # short help text
     backbone: str      # key into the backbone registry, e.g. "dinov3-vitb16"
     num_classes: int   # number of output classes
+    task: str = "classification"  # "classification" or "segmentation"
     build: callable | None  # optional (config, device) -> nn.Module factory
 ```
+
+The `task` field drives the loss/metric the training loop uses and the transform
+the CLI builds for the dataset. `"classification"` uses a `CrossEntropyLoss` on
+`[B, C]` logits and reports accuracy; `"segmentation"` uses a `CrossEntropyLoss`
+on `[B, C, H, W]` per-patch logits and reports mean IoU.
 
 Each model module calls `register_model(...)` at import time, e.g.
 `src/coin_cntr/models/single_coin.py`:
@@ -50,6 +57,20 @@ made trainable; otherwise they are frozen (linear probing).
   `class 0.5 0.5 1.0 1.0` (the coin fills the crop), so "detecting the type"
   reduces to classification on the CLS token.
 - **Result (linear probing, 10 epochs):** val acc 0.970 (65/67).
+
+### `dino-seg` (in `src/coin_cntr/models/segmentation.py`)
+
+- **Backbone:** `dinov3-vitb16` (frozen, same as `dino-single`).
+- **Head:** a small patch-classification head (`Conv2d(768, 256)` → `BatchNorm2d`
+  → `ReLU` → `Conv2d(256, 9)`), applied to the **patch tokens** of the ViT.
+- **Task:** `"segmentation"` — patch-level classification of a full (possibly
+  multi-coin) image. DINOv3 emits one token per `16x16` patch; the model reshapes
+  the patch tokens back into a `[768, grid, grid]` feature map (dropping the CLS
+  and register tokens) and classifies every patch independently. It outputs
+  `num_classes + 1 = 9` channels: `0` = background, `1..8` = denominations.
+- **Dataset:** `euro-coin-segmentation` (see `datasets.md`). The target is a
+  `[grid, grid]` integer label map produced by
+  `SegmentationTransform`/`build_segmentation_transforms`.
 
 ## Adding a new model
 
