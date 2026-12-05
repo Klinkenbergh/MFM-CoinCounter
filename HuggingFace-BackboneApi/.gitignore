@@ -1,5 +1,6 @@
 dataset-license-plates-cache/
 license-plate-detr-dinov3/
+data/
 
 # Created by https://www.toptal.com/developers/gitignore/api/python,pycharm+all,venv
 # Edit at https://www.toptal.com/developers/gitignore?templates=python,pycharm+all,venv
