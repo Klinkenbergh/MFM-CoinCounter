@@ -759,3 +759,34 @@ approximate coin positions and have analysis refine them, instead of re-running
 detection from scratch. Wired through `POST /api/scenes/{id}/analyze` (`rough`
 body), the CLI `--rough <json>`, and a frontend **Rough** mode (click to place
 approximate positions, drag to set radius, "Clear rough" to reset).
+
+### 11.11 Re-match, un-mark-done, and pixel-size fix (v2.3)
+
+Three follow-up refinements on top of v2.2.
+
+**1. Re-match without re-detection.** `rematch_scene` / `rematch_views` re-run
+cross-view correspondence on a scene's **not-done** images **without detecting
+coins** (SIFT + RANSAC homography only). For each reference coin that carries an
+`id` and a `denom`, it projects the reference center into the target via `H` and
+snaps it to the nearest existing circle within `snap_tol_frac` of the projected
+radius, verifying by appearance (`APPEARANCE_MIN`) so a moved circle is matched to
+the right reference coin. Circles that already carry a denomination are left
+untouched; circles with no nearby reference coin are left as-is. This is the
+"the circle may have been moved slightly, but only by this factor" behavior the
+user asked for. Wired through `POST /api/scenes/{id}/rematch` (background job, body
+`{snap_tol_frac}` optional), the CLI `rematch <scene_id> [--reference ...]
+[--snap-tol-frac ...]`, and a frontend **Re-match** button.
+
+**2. Un-mark an image as done.** `POST /api/images/{stem}/done` now accepts a body
+`{"done": false}` to clear the flag; `true` (or no body) marks it done. The
+frontend "Mark done" button toggles (`toggleDone`) and its label/title reflect the
+current state, so a mis-marked image can be reopened for editing without having to
+edit JSON.
+
+**3. Pixel-size coin fix.** A degenerate / low-inlier homography could collapse a
+projected coin's radius to a fraction of a pixel (`max(1.0, ...)`), drawing a
+tiny dot. `_projected_radius_safe` now floors the projected radius at
+`MIN_PROJECTED_RADIUS_FRAC` (0.3) of the reference radius (scaled by relative
+image size), so projected coins stay a reasonable apparent size even when the
+homography is poor. The raw detector's own radius filters are unchanged — this only
+guards the *projected* (cross-view) coins.

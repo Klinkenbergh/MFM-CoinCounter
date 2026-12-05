@@ -64,6 +64,11 @@ REFINE_SNAP_TOL = 0.6
 #: single image" and flagged as low-support (candidate spurious detection).
 MIN_CONSISTENT_VIEWS = 2
 
+#: A projected coin's radius is floored at this fraction of the reference coin's
+#: radius (scaled by the relative image size) so a degenerate / low-inlier
+#: homography can't collapse a coin to a pixel-size dot.
+MIN_PROJECTED_RADIUS_FRAC = 0.3
+
 
 # --------------------------------------------------------------------------- #
 # Scene grouping
@@ -137,6 +142,14 @@ def _detect_stem(
     for d in dets:
         d.group = classify_group(crop_circle(rgb, d.cx, d.cy, d.r), color)
     return path, rgb, dets
+
+
+def _load_rgb_stem(stem: str, image_dir: Path) -> np.ndarray:
+    """Load one stem's RGB image without running detection (used for matching)."""
+    path = _find_image(image_dir, stem)
+    if path is None:
+        raise FileNotFoundError(f"no image with stem '{stem}' in {image_dir}")
+    return load_rgb(path)
 
 
 def _refine_with_rough(
@@ -232,6 +245,23 @@ def _projected_radius(H: np.ndarray, cx: float, cy: float, r: float, ref_scale: 
     p1 = _project(H, cx, cy, ref_scale, tgt_scale)
     p2 = _project(H, cx + r, cy, ref_scale, tgt_scale)
     return float(np.hypot(p2[0] - p1[0], p2[1] - p1[1]))
+
+
+def _projected_radius_safe(
+    H: np.ndarray, cx: float, cy: float, r: float, ref_scale: float, tgt_scale: float
+) -> float:
+    """Projected radius, floored so a degenerate homography can't yield a
+    pixel-size coin.
+
+    A real coin is roughly the same apparent size across the photos, so the
+    projected radius should be a reasonable fraction of the reference radius
+    (scaled by the relative image size). If ``H`` is poor the raw projection can
+    collapse to a fraction of a pixel; clamp it so the coin stays visible and
+    usable.
+    """
+    pr = _projected_radius(H, cx, cy, r, ref_scale, tgt_scale)
+    floor = MIN_PROJECTED_RADIUS_FRAC * r * (tgt_scale / ref_scale)
+    return max(pr, floor)
 
 
 def _projected_ellipse(
@@ -418,7 +448,7 @@ def _match_view(
     used_dets: set[int] = set()
     for idx, rc in enumerate(reference_coins):
         px, py = _project(H, rc["cx"], rc["cy"], ref_scale, tgt_scale)
-        pr = max(1.0, _projected_radius(H, rc["cx"], rc["cy"], rc["r"], ref_scale, tgt_scale))
+        pr = _projected_radius_safe(H, rc["cx"], rc["cy"], rc["r"], ref_scale, tgt_scale)
         tol = MATCH_TOLERANCE_FRAC * pr
         best: int | None = None
         best_dist = float("inf")
@@ -465,7 +495,7 @@ def _match_view(
             views.append(CoinView(td.cx, td.cy, td.r, "matched", sim, td.confidence, ellipse))
         else:
             px, py = _project(H, rc["cx"], rc["cy"], ref_scale, tgt_scale)
-            pr = max(1.0, _projected_radius(H, rc["cx"], rc["cy"], rc["r"], ref_scale, tgt_scale))
+            pr = _projected_radius_safe(H, rc["cx"], rc["cy"], rc["r"], ref_scale, tgt_scale)
             views.append(CoinView(px, py, pr, "projected", None, 1.0, ellipse))
 
     # Target detections with no verified match are candidate false positives.
@@ -690,3 +720,131 @@ def propagate_denoms(
             new_dets.append(d)
         out[stem] = new_dets
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Re-match (re-run correspondence without re-detecting coins)
+# --------------------------------------------------------------------------- #
+
+
+def rematch_views(
+    reference_dets: list[Detection],
+    target_dets: list[Detection],
+    target_rgb: np.ndarray,
+    ref_rgb: np.ndarray,
+    H: np.ndarray,
+    ref_scale: float,
+    tgt_scale: float,
+    snap_tol_frac: float | None = None,
+) -> tuple[list[Detection], int]:
+    """Re-assign reference ids/denominations to an image's existing circles.
+
+    This does **not** detect coins. For each reference coin that carries an
+    ``id`` and a ``denom``, project its center into the target via ``H`` and
+    snap it to the nearest existing circle within ``snap_tol_frac`` of the
+    projected radius, verifying by appearance (so a moved circle is matched to
+    the correct reference coin). The matched circle's ``id``/``denom``/``group``
+    are set from the reference coin.
+
+    Circles that already carry a denomination are left untouched (preserving the
+    user's work), and circles with no nearby reference coin are also left as-is.
+    Returns ``(updated_detections, num_assigned)``.
+    """
+    snap = MATCH_TOLERANCE_FRAC if snap_tol_frac is None else snap_tol_frac
+    out: list[Detection] = list(target_dets)
+    used: set[int] = set()
+    updated = 0
+    for rd in reference_dets:
+        if rd.id is None or rd.denom is None:
+            continue
+        px, py = _project(H, rd.cx, rd.cy, ref_scale, tgt_scale)
+        pr = _projected_radius_safe(H, rd.cx, rd.cy, rd.r, ref_scale, tgt_scale)
+        tol = snap * pr
+        best: int | None = None
+        best_dist = float("inf")
+        for di, det in enumerate(out):
+            if di in used or det.denom is not None:
+                continue
+            dist = float(np.hypot(det.cx - px, det.cy - py))
+            if dist <= tol and dist < best_dist:
+                best, best_dist = di, dist
+        if best is None:
+            continue
+        td = out[best]
+        sim = _appearance_similarity(
+            _crop_descriptor(ref_rgb, rd.cx, rd.cy, rd.r),
+            _crop_descriptor(target_rgb, td.cx, td.cy, td.r),
+        )
+        if sim < APPEARANCE_MIN:
+            continue
+        used.add(best)
+        out[best] = Detection(
+            cx=td.cx,
+            cy=td.cy,
+            r=td.r,
+            confidence=td.confidence,
+            group=GROUP_OF_DENOM[rd.denom],
+            denom=rd.denom,
+            id=rd.id,
+            source=td.source,
+        )
+        updated += 1
+    return out, updated
+
+
+def rematch_scene(
+    scene_id: str,
+    stems: list[str],
+    reference: str,
+    image_dir: Path,
+    detection: DetectionConfig,
+    color: ColorConfig,
+    config_hash: str,
+    labels_by_stem: dict[str, list[Detection]],
+    done_stems: set[str] | None = None,
+    snap_tol_frac: float | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> tuple[dict[str, list[Detection]], int, int]:
+    """Re-run correspondence matching on non-done images **without re-detecting**.
+
+    For each stem that is not the reference and is not marked done, this loads
+    the image's current circles, fits the reference→stem homography (SIFT +
+    RANSAC — no coin detection), and re-assigns reference ids/denominations onto
+    the existing circles via :func:`rematch_views`. Circles may have been moved
+    slightly; they are snapped to the nearest projected reference coin within
+    ``snap_tol_frac`` of the projected radius.
+
+    The reference stem and done stems are returned unchanged. Returns
+    ``(updated_labels, num_assigned, num_skipped)`` where ``num_skipped`` counts
+    stems whose homography could not be fitted.
+    """
+    if reference not in labels_by_stem:
+        raise ValueError(f"reference '{reference}' has no working labels")
+    ref_rgb = _load_rgb_stem(reference, image_dir)
+    ref_gray, ref_scale = _gray_small(ref_rgb)
+    reference_dets = labels_by_stem[reference]
+    done_stems = set(done_stems or ())
+    out: dict[str, list[Detection]] = {stem: list(dets) for stem, dets in labels_by_stem.items()}
+    targets = [s for s in stems if s != reference and s not in done_stems]
+    total = len(targets)
+    processed = 0
+    matched = 0
+    skipped = 0
+    for stem in targets:
+        rgb = _load_rgb_stem(stem, image_dir)
+        tgt_gray, tgt_scale = _gray_small(rgb)
+        H, inliers = _homography(ref_gray, tgt_gray)
+        processed += 1
+        if H is None:
+            skipped += 1
+            if on_progress:
+                on_progress(processed, total, stem)
+            continue
+        new_dets, n = rematch_views(
+            reference_dets, out[stem], rgb, ref_rgb, H, ref_scale, tgt_scale, snap_tol_frac
+        )
+        out[stem] = new_dets
+        matched += n
+        if on_progress:
+            on_progress(processed, total, stem)
+    return out, matched, skipped

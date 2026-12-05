@@ -53,6 +53,7 @@ const sceneStats = document.getElementById("scene-stats");
 const sceneRefSelect = document.getElementById("scene-ref-select");
 const doneBtn = document.getElementById("btn-done");
 const analyzeBtn = document.getElementById("btn-analyze-scene");
+const rematchBtn = document.getElementById("btn-rematch-scene");
 const roughBtn = document.getElementById("btn-rough");
 
 // --- Helpers --------------------------------------------------------------
@@ -631,16 +632,21 @@ async function save(silent = false) {
   if (!silent) setStatus(`Saved ${payload.objects.length} coin(s).`);
 }
 
-async function markDone() {
+async function toggleDone() {
   if (!state.stem) return;
-  state.done = true;
+  const newDone = !state.done;
+  state.done = newDone;
   await save(true);
-  const res = await fetch(`/api/images/${state.stem}/done`, { method: "POST" });
+  const res = await fetch(`/api/images/${state.stem}/done`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ done: newDone }),
+  });
   if (!res.ok) throw new Error(`done failed: ${res.status}`);
   const img = state.images[state.index];
-  if (img) { img.done = true; img.status = "done"; }
+  if (img) { img.done = newDone; img.status = newDone ? "done" : "in-progress"; }
   updateDoneButton();
-  setStatus(`Marked ${state.stem} as done.`);
+  setStatus(newDone ? `Marked ${state.stem} as done.` : `Unmarked ${state.stem} — no longer done.`);
   await refreshFromServer();
 }
 
@@ -941,6 +947,62 @@ async function propagateScene() {
   }
 }
 
+async function pollRematchJob(jobId, scene, t0) {
+  while (true) {
+    const job = await fetchJSON(`/api/jobs/${jobId}`);
+    updateSceneProgress(job, scene);
+    if (job.status === "done" || job.status === "error") {
+      hideSceneProgress();
+      if (job.status === "error") throw new Error(job.error || "re-match failed");
+      const dt = (performance.now() - t0) / 1000;
+      console.log(
+        `[rematch] scene ${scene.id} finished in ${dt.toFixed(1)}s — ` +
+        `${job.stats.matched} assigned, ${job.stats.skipped} skipped.`
+      );
+      return job;
+    }
+    await sleep(500);
+  }
+}
+
+async function rematchScene() {
+  const scene = state.scenes[state.selectedScene];
+  if (!scene) return;
+  if (state.analysisRunning) {
+    setStatus("An analysis is already running.");
+    return;
+  }
+  const t0 = performance.now();
+  console.log(`[rematch] scene ${scene.id} started (reference ${scene.reference}); re-matching not-done images only`);
+  setStatus(`Re-matching scene ${scene.id} (not-done images)…`);
+  setLoading("Re-running correspondence…");
+  state.analysisRunning = true;
+  analyzeBtn.disabled = true;
+  try {
+    const res = await fetch(`/api/scenes/${scene.id}/rematch`, { method: "POST" });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      throw new Error(detail.detail || `re-match failed: ${res.status}`);
+    }
+    const data = await res.json();
+    console.log(`[rematch] scene ${scene.id} queued as job ${data.job_id} (${data.total} images); polling…`);
+    const job = await pollRematchJob(data.job_id, scene, t0);
+    setStatus(
+      `Scene ${scene.id}: re-matched ${job.stats.matched} coin(s), ${job.stats.skipped} image(s) skipped.`
+    );
+    await refreshFromServer();
+    if (scene.stems.includes(state.stem)) await loadImage(state.index);
+  } catch (e) {
+    setStatus("Error: " + e.message);
+    console.error(`[rematch] scene ${scene.id} failed:`, e);
+  } finally {
+    state.analysisRunning = false;
+    analyzeBtn.disabled = false;
+    clearLoading();
+    hideSceneProgress();
+  }
+}
+
 function splitScene() {
   const scene = state.scenes[state.selectedScene];
   if (!scene) return;
@@ -982,7 +1044,7 @@ function mergeScene() {
 
 document.getElementById("btn-prev").addEventListener("click", prevImage);
 document.getElementById("btn-next").addEventListener("click", nextImage);
-document.getElementById("btn-done").addEventListener("click", () => markDone().catch((err) => setStatus("Error: " + err.message)));
+document.getElementById("btn-done").addEventListener("click", () => toggleDone().catch((err) => setStatus("Error: " + err.message)));
 document.getElementById("btn-export").addEventListener("click", () => doExport().catch((err) => setStatus("Error: " + err.message)));
 document.getElementById("btn-delete").addEventListener("click", () => {
   if (state.selected >= 0) {
@@ -999,6 +1061,7 @@ document.getElementById("btn-set-reference").addEventListener("click", () => set
 document.getElementById("btn-toggle-scene").addEventListener("click", () => toggleSceneMembership().catch((e) => setStatus("Error: " + e.message)));
 document.getElementById("btn-analyze-scene").addEventListener("click", () => analyzeScene());
 document.getElementById("btn-propagate-scene").addEventListener("click", () => propagateScene());
+document.getElementById("btn-rematch-scene").addEventListener("click", () => rematchScene());
 document.getElementById("btn-split-scene").addEventListener("click", splitScene);
 document.getElementById("btn-merge-scene").addEventListener("click", mergeScene);
 
@@ -1006,7 +1069,7 @@ window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
   if ((e.ctrlKey || e.metaKey) && e.key === "s") {
     e.preventDefault();
-    markDone().catch((err) => setStatus("Error: " + err.message));
+    toggleDone().catch((err) => setStatus("Error: " + err.message));
   } else if (e.key === "ArrowLeft") {
     prevImage();
   } else if (e.key === "ArrowRight") {

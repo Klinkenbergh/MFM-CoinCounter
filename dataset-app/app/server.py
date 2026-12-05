@@ -33,10 +33,12 @@ from pydantic import BaseModel
 from app.core.cache import DetectionCache, SceneCache, config_hash
 from app.core.color import ColorConfig, classify_group
 from app.core.correspondence import (
+    MATCH_TOLERANCE_FRAC,
     SceneResult,
     analyze_scene,
     propagate,
     propagate_denoms,
+    rematch_scene,
     suggest_scenes,
 )
 from app.core.detection import DetectionConfig, crop_circle, detect_coins
@@ -113,6 +115,17 @@ class AnalyzeIn(BaseModel):
     #: stem -> list of rough {cx, cy, r} annotations used to refine detection.
     #: For a covered stem the rough set replaces the detector's circles.
     rough: dict[str, list[dict]] | None = None
+
+
+class RematchIn(BaseModel):
+    #: Snap tolerance as a fraction of the projected coin radius (the "may be
+    #: slightly moved, but only by this factor" bound). Defaults to the matching
+    #: tolerance used during analysis.
+    snap_tol_frac: float | None = None
+
+
+class MarkDoneIn(BaseModel):
+    done: bool = True
 
 
 # --- Scene persistence ------------------------------------------------------
@@ -337,12 +350,18 @@ def save_labels(stem: str, payload: LabelsIn) -> JSONResponse:
 
 
 @app.post("/api/images/{stem}/done")
-def mark_done(stem: str) -> JSONResponse:
+def mark_done(stem: str, payload: MarkDoneIn | None = None) -> JSONResponse:
+    """Set (or clear) an image's ``done`` flag.
+
+    A body ``{"done": false}`` unmarks the image as done; ``true`` (or no body)
+    marks it done.
+    """
     _find_raw(stem)
+    done = payload.done if payload is not None else True
     path = WORKING_LABELS / f"{stem}.json"
     dets, _ = read_working_state(path)
-    write_working_state(path, dets, True)
-    return JSONResponse({"stem": stem, "done": True})
+    write_working_state(path, dets, done)
+    return JSONResponse({"stem": stem, "done": done})
 
 
 @app.post("/api/export")
@@ -483,6 +502,84 @@ def scene_result(scene_id: str) -> JSONResponse:
     if data is None:
         raise HTTPException(status_code=404, detail=f"scene '{scene_id}' has not been analyzed yet")
     return JSONResponse(data)
+
+
+@app.post("/api/scenes/{scene_id}/rematch")
+def rematch_endpoint(scene_id: str, payload: RematchIn | None = None) -> JSONResponse:
+    """Re-run correspondence matching on the scene's **not-done** images without
+    re-detecting coins.
+
+    Reads each image's current circles, fits the reference→image homography
+    (SIFT + RANSAC) and re-assigns reference ids/denominations onto the existing
+    circles, snapping to the nearest projected reference coin within
+    ``snap_tol_frac`` of the projected radius (default: the analysis matching
+    tolerance). Runs as a background job (``GET /api/jobs/{job_id}``) and writes
+    the updated labels back.
+    """
+    scene = _find_scene(scene_id)
+    detection, color = _load_configs()
+    cfg_hash = config_hash(detection, color)
+    snap_tol_frac = payload.snap_tol_frac if payload and payload.snap_tol_frac is not None else None
+
+    labels_by_stem: dict[str, list[Detection]] = {}
+    done_stems: set[str] = set()
+    for stem in scene["stems"]:
+        dets, done = read_working_state(WORKING_LABELS / f"{stem}.json")
+        labels_by_stem[stem] = dets
+        if done:
+            done_stems.add(stem)
+
+    targets = [s for s in scene["stems"] if s != scene["reference"] and s not in done_stems]
+
+    job = AnalysisJob(
+        job_id=f"job-{uuid.uuid4().hex[:10]}",
+        scene_id=scene_id,
+        total=len(targets),
+        started=time.time(),
+    )
+    with _jobs_lock:
+        _analysis_jobs[job.job_id] = job
+
+    def on_progress(done: int, total: int, stem: str) -> None:
+        job.done = done
+        job.current_stem = stem
+        job.status = "running"
+
+    def run() -> None:
+        job.status = "running"
+        try:
+            updated, matched, skipped = rematch_scene(
+                scene_id,
+                scene["stems"],
+                scene["reference"],
+                RAW_IMAGES,
+                detection,
+                color,
+                cfg_hash,
+                labels_by_stem,
+                done_stems=done_stems,
+                snap_tol_frac=snap_tol_frac if snap_tol_frac is not None else MATCH_TOLERANCE_FRAC,
+                on_progress=on_progress,
+            )
+            for stem, dets in updated.items():
+                _, done = read_working_state(WORKING_LABELS / f"{stem}.json")
+                write_working_state(WORKING_LABELS / f"{stem}.json", dets, done)
+            job.stats = {"matched": matched, "skipped": skipped}
+            job.result = {"stem_objects": {stem: [d.to_dict() for d in dets] for stem, dets in updated.items()}}
+            job.status = "done"
+            job.finished = time.time()
+            print(
+                f"[rematch] scene {scene_id} done in {job.finished - job.started:.1f}s "
+                f"(assigned {matched}, skipped {skipped})"
+            )
+        except Exception as exc:  # noqa: BLE001
+            job.status = "error"
+            job.error = str(exc)
+            job.finished = time.time()
+            print(f"[rematch] scene {scene_id} failed: {exc}")
+
+    threading.Thread(target=run, daemon=True).start()
+    return JSONResponse({"job_id": job.job_id, "scene_id": scene_id, "total": job.total})
 
 
 @app.get("/api/jobs/{job_id}")

@@ -15,7 +15,7 @@ from pathlib import Path
 from app.core.color import ColorConfig, classify_group
 from app.core.detection import DetectionConfig, crop_circle, detect_coins
 from app.core.evaluate import evaluate_dataset, format_metrics
-from app.core.labels import export_dataset
+from app.core.labels import Detection, export_dataset
 from app.core.visualize import save_annotated
 
 
@@ -181,6 +181,53 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rematch(args: argparse.Namespace) -> int:
+    """Re-run cross-view matching on a scene's not-done images (no re-detection)."""
+    from app.core.cache import config_hash
+    from app.core.correspondence import rematch_scene, suggest_scenes
+    from app.core.labels import read_working_state, write_working_state
+
+    detection, color = _load_configs(args.config)
+    raw = Path(args.raw)
+    labels_dir = Path(args.labels)
+    stems = sorted(
+        p.stem for p in raw.glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    )
+    scenes = suggest_scenes(stems, gap_seconds=args.gap)
+    idx = int(args.scene_id)
+    if idx < 0 or idx >= len(scenes):
+        print(f"no scene {args.scene_id}; have {len(scenes)} scenes")
+        return 1
+    scene_stems = scenes[idx]
+    reference = args.reference or scene_stems[0]
+
+    labels_by_stem: dict[str, list[Detection]] = {}
+    done_stems: set[str] = set()
+    for stem in scene_stems:
+        dets, done = read_working_state(labels_dir / f"{stem}.json")
+        labels_by_stem[stem] = dets
+        if done:
+            done_stems.add(stem)
+
+    targets = [s for s in scene_stems if s != reference and s not in done_stems]
+    print(f"scene {args.scene_id}: {len(scene_stems)} images, reference={reference}, "
+          f"{len(done_stems)} done, re-matching {len(targets)}")
+    ch = config_hash(detection, color)
+    updated, matched, skipped = rematch_scene(
+        args.scene_id, scene_stems, reference, raw, detection, color, ch,
+        labels_by_stem, done_stems=done_stems, snap_tol_frac=args.snap_tol_frac,
+    )
+    for stem, dets in updated.items():
+        _, done = read_working_state(labels_dir / f"{stem}.json")
+        write_working_state(labels_dir / f"{stem}.json", dets, done)
+    print(f"  assigned {matched} coin(s), {skipped} image(s) skipped (no homography).")
+    for stem in scene_stems:
+        n = sum(1 for d in updated[stem] if d.id is not None and d.denom is not None)
+        print(f"  {stem}: {n}/{len(updated[stem])} labeled"
+              + (" [done]" if stem in done_stems else ""))
+    return 0
+
+
 def _dump_geometry(res, out: Path) -> None:
     """Write the scene's homographies, per-coin ellipses and support to ``out``."""
     payload = {
@@ -251,6 +298,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("--rough", help="JSON file with rough annotations {stem: [{cx, cy, r}, ...]} to refine detection.")
     p_analyze.add_argument("--dump-geometry", help="Write homographies / per-coin ellipses / support to this JSON path.")
     p_analyze.set_defaults(func=cmd_analyze)
+
+    p_rematch = sub.add_parser("rematch", help="Re-run matching on a scene's not-done images without re-detecting coins.")
+    p_rematch.add_argument("scene_id", help="Index of the scene to re-match.")
+    p_rematch.add_argument("--raw", default=str(_default_raw_images()), help="Source raw-images dir.")
+    p_rematch.add_argument("--labels", default=str(_default_working_labels()), help="Working labels dir.")
+    p_rematch.add_argument("--gap", type=float, default=15.0, help="Gap (seconds) to split scenes.")
+    p_rematch.add_argument("--reference", help="Reference stem (default: scene's first image).")
+    p_rematch.add_argument("--config", help="Optional JSON config overrides.")
+    p_rematch.add_argument("--snap-tol-frac", type=float, default=None,
+                           help="Snap tolerance as a fraction of the projected coin radius (default: matching tolerance).")
+    p_rematch.set_defaults(func=cmd_rematch)
 
     return parser
 

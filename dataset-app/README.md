@@ -105,7 +105,13 @@ runs cross-view correspondence so you only label one image per scene:
    approximate coin positions (drag to set radius, **Clear rough** to reset), then
    **Analyze** again — the rough set replaces that image's detected circles and
    each one snaps to the nearest accurate detection.
-6. **Mark done** each verified image; export only includes done images.
+6. If you've already verified some images but want to re-run correspondence on the
+   rest (e.g. after correcting a circle position) without re-running detection, use
+   **Re-match** — it re-fits the homography and re-assigns ids/denominations onto
+   the scene's **not-done** images only, snapping each circle to the nearest
+   projected reference coin (within the matching tolerance). Done images and the
+   reference are left untouched.
+7. **Mark done** each verified image; export only includes done images.
 
 ### Keyboard shortcuts
 
@@ -187,6 +193,21 @@ had few inliers, and lists low-support coins (matched in only one view).
 (`{ "stem": [{cx, cy, r}, ...] }`); `--dump-geometry` writes the reference→view
 homographies, each coin's projected ellipse, and cross-view support to a JSON
 file for later accurate coin cutting.
+
+### `rematch` — re-run matching on a scene's not-done images
+
+```bash
+uv run python -m app.cli rematch <scene-index> \
+    [--raw datasets/custom-coin-ds/raw-images] [--labels dataset-app/data/labels] \
+    [--gap 15.0] [--reference <stem>] [--config cfg.json] [--snap-tol-frac 0.45]
+```
+
+Re-runs cross-view correspondence **without re-detecting coins**: it fits each
+not-done image's homography to the reference (SIFT + RANSAC) and re-assigns
+reference ids/denominations onto the image's existing circles, snapping each to
+the nearest projected reference coin within `--snap-tol-frac` (default: the
+matching tolerance) of the projected radius. Done images and the reference are
+skipped. Circles that already carry a denomination are preserved.
 
 ---
 
