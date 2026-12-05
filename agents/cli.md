@@ -104,6 +104,7 @@ Synthetic-image options (unified datasets only; off by default):
 | `--synthetic-single-fill-max X` | `0.50` | Single-coin synthetic: coin fill fraction of frame, max. |
 | `--synthetic-multi-margin X` | `0.25` | Multi-coin synthetic: background margin around the coins (fraction of bbox). |
 | `--synthetic-backgrounds DIR` | `datasets/backgrounds` | Background (table) image directory. |
+| `--synthetic-background-size N` | `1024` | Max dimension of loaded background images; high-res tables are downsampled in memory and the raw buffer is released (0 disables). |
 
 > **Two ways to mix synthetic images.** `--synthetic-prob` *replaces* a fraction of
 > each epoch with synthetic samples (the epoch stays the same size). `--synthetic-ratio`

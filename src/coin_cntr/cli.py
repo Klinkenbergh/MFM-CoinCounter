@@ -164,6 +164,8 @@ def _build_synthetic_config(args, base: SyntheticConfig | None) -> SyntheticConf
         overrides["scale_range"] = (lo, hi)
     if args.synthetic_backgrounds is not None:
         overrides["backgrounds_dir"] = Path(args.synthetic_backgrounds)
+    if args.synthetic_background_size is not None:
+        overrides["background_max_size"] = args.synthetic_background_size
     if args.synthetic_single_fill_min is not None or args.synthetic_single_fill_max is not None:
         lo = args.synthetic_single_fill_min if args.synthetic_single_fill_min is not None else src.single_coin_fill[0]
         hi = args.synthetic_single_fill_max if args.synthetic_single_fill_max is not None else src.single_coin_fill[1]
@@ -177,6 +179,7 @@ def _build_synthetic_config(args, base: SyntheticConfig | None) -> SyntheticConf
         "scale_range": overrides.get("scale_range", src.scale_range),
         "single_coin_fill": overrides.get("single_coin_fill", src.single_coin_fill),
         "multi_coin_margin": overrides.get("multi_coin_margin", src.multi_coin_margin),
+        "background_max_size": overrides.get("background_max_size", src.background_max_size),
         "template_roots": src.template_roots,
         "max_templates_per_class": src.max_templates_per_class,
     }
@@ -380,6 +383,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--synthetic-single-fill-max", type=float, default=None, help="Single-coin synthetic: coin fill fraction of frame, max (default: 0.50).")
     parser.add_argument("--synthetic-multi-margin", type=float, default=None, help="Multi-coin synthetic: background margin around the coins as a fraction of their bbox (default: 0.25).")
     parser.add_argument("--synthetic-backgrounds", type=Path, default=None, help="Background (table) image directory (default: datasets/backgrounds).")
+    parser.add_argument("--synthetic-background-size", type=int, default=None, help="Max dimension of loaded background images (downsampled in memory; default: 1024). 0 disables downsampling.")
 
 
 def _add_train_args(parser: argparse.ArgumentParser) -> None:

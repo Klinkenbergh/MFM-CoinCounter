@@ -64,6 +64,13 @@ class SyntheticConfig:
     #: Padding around the placed coins when cropping the background for multi-coin
     #: synthetic images (as a fraction of the coins' bounding-box size).
     multi_coin_margin: float = 0.25
+    #: Max dimension of a loaded background. High-res backgrounds (e.g. the custom
+    #: dataset's 4000x3000 table images) are downsampled to fit this, and only the
+    #: downsampled image is kept in memory. Composition is scale-invariant (the
+    #: coin size and the crop side both scale with the background's smaller
+    #: dimension), so this only affects texture resolution, not how the image
+    #: looks. 0 disables downsampling.
+    background_max_size: int = 1024
     template_roots: list[Path] = field(default_factory=list)
     max_templates_per_class: int = 200
 
@@ -121,7 +128,18 @@ def extract_coin_templates(
     return templates
 
 
-def _load_backgrounds(backgrounds_dir: Path) -> list[Image.Image]:
+def _load_backgrounds(backgrounds_dir: Path, max_size: int = 1024) -> list[Image.Image]:
+    """Load background (table) images, downsampled to ``max_size``.
+
+    High-res backgrounds (e.g. the custom dataset's 4000x3000 tables) are reduced
+    to fit within ``max_size`` on the longest side, and only the downsampled image
+    is kept — the raw high-res buffer is released. Because the coin size and the
+    crop side both scale with the background's smaller dimension, this preserves
+    the synthetic composition while drastically cutting memory and per-sample
+    copy/composite cost.
+
+    ``max_size`` of 0 disables downsampling.
+    """
     backgrounds_dir = Path(backgrounds_dir)
     backgrounds: list[Image.Image] = []
     if not backgrounds_dir.is_dir():
@@ -130,7 +148,10 @@ def _load_backgrounds(backgrounds_dir: Path) -> list[Image.Image]:
         if path.suffix.lower() in _IMAGE_SUFFIXES:
             try:
                 with Image.open(path) as im:
-                    backgrounds.append(im.convert("RGB").copy())
+                    im = im.convert("RGB")
+                    if max_size and max(im.size) > max_size:
+                        im.thumbnail((max_size, max_size), Image.LANCZOS)
+                    backgrounds.append(im.copy())
             except OSError:
                 continue
     return backgrounds
@@ -162,7 +183,7 @@ class SyntheticGenerator:
     def from_records(cls, records: list[ImageRecord], config: SyntheticConfig, rng: random.Random) -> "SyntheticGenerator":
         """Build a generator by extracting templates from ``records``."""
         templates = extract_coin_templates(records, rng, config.max_templates_per_class)
-        backgrounds = _load_backgrounds(config.backgrounds_dir)
+        backgrounds = _load_backgrounds(config.backgrounds_dir, config.background_max_size)
         if not templates:
             raise ValueError("no coin templates could be extracted (empty annotated images?)")
         return cls(templates, backgrounds, config)

@@ -291,6 +291,12 @@ Generating synthetic images is CPU-bound, so use `--num-workers N` (e.g. `4–8`
 so the data pipeline runs in parallel with the GPU; otherwise the GPU often idles
 waiting for batches.
 
+Backgrounds are loaded once and downsampled to `--synthetic-background-size`
+(default `1024`), so high-res table images (e.g. 4000×3000) are not kept at full
+size in memory. The synthetic composition is scale-invariant (the coin size and
+the crop side both scale with the background), so this only affects texture
+resolution, not the look, while cutting the per-sample generation cost by ~10×.
+
 See `AugmentationConfig` / `SyntheticConfig` for the full field list; every field
 can be set via a `--aug-*` / `--synthetic-*` CLI flag (see
 [`cli.md`](cli.md)).
