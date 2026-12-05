@@ -1,0 +1,509 @@
+"""Multi-image scene correspondence for the custom coin photos.
+
+The consecutive photos of one layout are multiple views of an approximately
+planar scene (coins on a table), so a single homography maps the table between
+any two views. We use that to:
+
+* group the photos into **scenes** (by timestamp gap),
+* match coins across views (project reference centers, then verify by
+  appearance),
+* improve detection (add missed coins projected from the reference; flag
+  spurious detections that correspond to nothing),
+* propagate denominations from a single **reference** image to every matched
+  coin in the scene.
+
+The functions here are dependency-light (OpenCV + numpy + the existing
+detection/color code) so they can be driven from the CLI, the webapp, or tests.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from app.core.color import ColorConfig, classify_group
+from app.core.detection import DetectionConfig, crop_circle, detect_coins
+from app.core.evaluate import load_rgb
+from app.core.labels import GROUP_OF_DENOM, Detection
+
+#: Gap (seconds) between consecutive photos above which a new scene starts.
+SCENE_GAP_SECONDS = 15.0
+
+#: Downscale target (longest edge) for feature extraction. Features are computed
+#: on a small copy for speed; detection stays at full resolution.
+FEATURE_MAX_DIM = 1200
+
+#: Feature matcher params (SIFT + BFMatcher with the Lowe ratio test).
+LOWE_RATIO = 0.75
+MIN_GOOD_MATCHES = 8
+
+#: Homography RANSAC reprojection threshold (pixels, in feature-image space).
+RANSAC_THRESH = 3.0
+
+#: A detected circle within this fraction of the projected coin radius is a
+#: candidate match for a projected reference center.
+MATCH_TOLERANCE_FRAC = 0.45
+
+#: Normalized cross-correlation in [-1, 1] at/above which a candidate match is
+#: accepted by appearance.
+APPEARANCE_MIN = 0.40
+
+#: Square side of the appearance crop descriptor.
+DESCRIPTOR_SIZE = 64
+
+
+# --------------------------------------------------------------------------- #
+# Scene grouping
+# --------------------------------------------------------------------------- #
+
+
+def parse_stem_timestamp(stem: str) -> float | None:
+    """Parse a ``YYYYMMDD_HHMMSS`` stem into an epoch timestamp (or ``None``)."""
+    for fmt in ("%Y%m%d_%H%M%S", "%Y%m%d_%H%M%S.%f"):
+        try:
+            return datetime.strptime(stem, fmt).timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def suggest_scenes(stems: list[str], gap_seconds: float = SCENE_GAP_SECONDS) -> list[list[str]]:
+    """Group ``stems`` into scenes by timestamp gap.
+
+    Images are sorted by their parsed timestamp; a new scene starts whenever the
+    gap to the previous image exceeds ``gap_seconds``. Images that carry no
+    parseable timestamp are kept in their given (sorted) order and start a new
+    scene.
+    """
+    indexed: list[tuple[str, float]] = []
+    for s in stems:
+        ts = parse_stem_timestamp(s)
+        if ts is None:
+            ts = float("inf")
+        indexed.append((s, ts))
+    indexed.sort(key=lambda t: (t[1], t[0]))
+
+    scenes: list[list[str]] = []
+    current: list[str] = []
+    prev_ts: float | None = None
+    for stem, ts in indexed:
+        if current and prev_ts is not None and (ts - prev_ts) > gap_seconds:
+            scenes.append(current)
+            current = []
+        current.append(stem)
+        prev_ts = ts
+    if current:
+        scenes.append(current)
+    return scenes
+
+
+# --------------------------------------------------------------------------- #
+# Low-level helpers
+# --------------------------------------------------------------------------- #
+
+
+def _find_image(image_dir: Path, stem: str) -> Path | None:
+    for candidate in image_dir.glob(f"{stem}.*"):
+        if candidate.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}:
+            return candidate
+    return None
+
+
+def _detect_stem(
+    stem: str,
+    image_dir: Path,
+    detection: DetectionConfig,
+    color: ColorConfig,
+) -> tuple[Path, np.ndarray, list[Detection]]:
+    """Detect + colour-classify one stem; returns ``(path, rgb, detections)``."""
+    path = _find_image(image_dir, stem)
+    if path is None:
+        raise FileNotFoundError(f"no image with stem '{stem}' in {image_dir}")
+    rgb = load_rgb(path)
+    dets = detect_coins(rgb, detection)
+    for d in dets:
+        d.group = classify_group(crop_circle(rgb, d.cx, d.cy, d.r), color)
+    return path, rgb, dets
+
+
+def _gray_small(rgb: np.ndarray, max_dim: int = FEATURE_MAX_DIM) -> tuple[np.ndarray, float]:
+    """Return a grayscale copy downscaled to ``max_dim`` and its scale factor."""
+    h, w = rgb.shape[:2]
+    scale = max_dim / max(h, w)
+    if scale >= 1.0:
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), 1.0
+    small = cv2.resize(rgb, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(small, cv2.COLOR_RGB2GRAY), scale
+
+
+def _homography(
+    ref_gray: np.ndarray, tgt_gray: np.ndarray
+) -> tuple[np.ndarray | None, int]:
+    """Fit a homography mapping ``ref_gray`` -> ``tgt_gray`` via SIFT + RANSAC.
+
+    Returns ``(H, inliers)`` where ``H`` is ``None`` if a stable homography
+    could not be fitted.
+    """
+    sift = cv2.SIFT_create()
+    kp1, des1 = sift.detectAndCompute(ref_gray, None)
+    kp2, des2 = sift.detectAndCompute(tgt_gray, None)
+    if des1 is None or des2 is None or len(kp1) < MIN_GOOD_MATCHES or len(kp2) < MIN_GOOD_MATCHES:
+        return None, 0
+    matcher = cv2.BFMatcher()
+    knn = matcher.knnMatch(des1, des2, k=2)
+    good = [m for m, n in knn if m.distance < LOWE_RATIO * n.distance]
+    if len(good) < MIN_GOOD_MATCHES:
+        return None, len(good)
+    src = np.float32([kp1[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
+    dst = np.float32([kp2[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+    H, mask = cv2.findHomography(src, dst, cv2.RANSAC, RANSAC_THRESH)
+    inliers = int(mask.sum()) if mask is not None else 0
+    if H is None or inliers < MIN_GOOD_MATCHES:
+        return None, inliers
+    return H, inliers
+
+
+def _project(H: np.ndarray, x: float, y: float, ref_scale: float, tgt_scale: float) -> tuple[float, float]:
+    """Project a full-res reference point into full-res target space via ``H``."""
+    p = H @ np.array([x * ref_scale, y * ref_scale, 1.0])
+    px, py = p[0] / p[2], p[1] / p[2]
+    return float(px / tgt_scale), float(py / tgt_scale)
+
+
+def _projected_radius(H: np.ndarray, cx: float, cy: float, r: float, ref_scale: float, tgt_scale: float) -> float:
+    p1 = _project(H, cx, cy, ref_scale, tgt_scale)
+    p2 = _project(H, cx + r, cy, ref_scale, tgt_scale)
+    return float(np.hypot(p2[0] - p1[0], p2[1] - p1[1]))
+
+
+def _crop_descriptor(rgb: np.ndarray, cx: float, cy: float, r: float, size: int = DESCRIPTOR_SIZE) -> tuple[np.ndarray, np.ndarray] | None:
+    crop = crop_circle(rgb, cx, cy, r)
+    if crop.size == 0 or min(crop.shape[:2]) < 2:
+        return None
+    resized = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA).astype(np.float32)
+    yy, xx = np.ogrid[:size, :size]
+    center = (size - 1) / 2.0
+    mask = (xx - center) ** 2 + (yy - center) ** 2 <= (size * 0.42) ** 2
+    return resized, mask
+
+
+def _appearance_similarity(
+    a: tuple[np.ndarray, np.ndarray] | None,
+    b: tuple[np.ndarray, np.ndarray] | None,
+) -> float:
+    """Normalized cross-correlation over the masked coin interior ([-1, 1])."""
+    if a is None or b is None:
+        return 0.0
+    av = a[0][a[1]].ravel().astype(np.float32)
+    bv = b[0][b[1]].ravel().astype(np.float32)
+    if av.size < 16 or bv.size < 16:
+        return 0.0
+    a0 = av - av.mean()
+    b0 = bv - bv.mean()
+    denom = float(np.sqrt((a0 ** 2).sum() * (b0 ** 2).sum()))
+    if denom < 1e-6:
+        return 0.0
+    return float((a0 * b0).sum() / denom)
+
+
+# --------------------------------------------------------------------------- #
+# Scene analysis
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class CoinView:
+    """A coin's position/appearance in one view of a scene."""
+
+    cx: float
+    cy: float
+    r: float
+    source: str  # reference / matched / projected / unmatched / detected
+    similarity: float | None = None
+    confidence: float = 1.0
+
+
+@dataclass
+class SceneResult:
+    """The outcome of analysing one scene."""
+
+    scene_id: str
+    stems: list[str]
+    reference: str
+    config_hash: str
+    #: id -> reference coin geometry (used for propagation / display).
+    reference_coins: list[dict]
+    #: stem -> list of CoinView (id = position in reference_coins, or None).
+    views: dict[str, list[CoinView]]
+    stats: dict
+    low_inlier: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "scene_id": self.scene_id,
+            "stems": self.stems,
+            "reference": self.reference,
+            "config_hash": self.config_hash,
+            "reference_coins": self.reference_coins,
+            "images": {
+                stem: [
+                    {
+                        "cx": v.cx,
+                        "cy": v.cy,
+                        "r": v.r,
+                        "confidence": v.confidence,
+                        "source": v.source,
+                        "similarity": v.similarity,
+                    }
+                    for v in views
+                ]
+                for stem, views in self.views.items()
+            },
+            "stats": self.stats,
+            "low_inlier": self.low_inlier,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SceneResult":
+        views: dict[str, list[CoinView]] = {}
+        for stem, objs in data.get("images", {}).items():
+            views[stem] = [
+                CoinView(
+                    cx=o["cx"],
+                    cy=o["cy"],
+                    r=o["r"],
+                    source=o["source"],
+                    similarity=o.get("similarity"),
+                    confidence=o.get("confidence", 1.0),
+                )
+                for o in objs
+            ]
+        return cls(
+            scene_id=data["scene_id"],
+            stems=data["stems"],
+            reference=data["reference"],
+            config_hash=data["config_hash"],
+            reference_coins=data["reference_coins"],
+            views=views,
+            stats=data["stats"],
+            low_inlier=data.get("low_inlier", []),
+        )
+
+
+def _match_view(
+    reference_coins: list[dict],
+    target_dets: list[Detection],
+    target_rgb: np.ndarray,
+    ref_rgb: np.ndarray,
+    H: np.ndarray,
+    ref_scale: float,
+    tgt_scale: float,
+) -> tuple[list[CoinView], int, int]:
+    """Match reference coins into one target view.
+
+    Returns ``(views, matched_count, projected_count)``. ``views`` covers every
+    reference coin plus the unmatched target detections.
+    """
+    # Project each reference coin center and find the nearest target detection.
+    matches: list[tuple[int, int, float]] = []  # (ref_idx, det_idx, similarity)
+    used_dets: set[int] = set()
+    for idx, rc in enumerate(reference_coins):
+        px, py = _project(H, rc["cx"], rc["cy"], ref_scale, tgt_scale)
+        pr = max(1.0, _projected_radius(H, rc["cx"], rc["cy"], rc["r"], ref_scale, tgt_scale))
+        tol = MATCH_TOLERANCE_FRAC * pr
+        best: int | None = None
+        best_dist = float("inf")
+        for di, det in enumerate(target_dets):
+            if di in used_dets:
+                continue
+            dist = float(np.hypot(det.cx - px, det.cy - py))
+            if dist <= tol and dist < best_dist:
+                best_dist = dist
+                best = di
+        if best is not None:
+            used_dets.add(best)
+            matches.append((idx, best, best_dist))
+
+    # Appearance verification for each candidate match.
+    verified: list[tuple[int, int, float]] = []
+    rejected_dets: set[int] = set()
+    for idx, di, dist in matches:
+        rc = reference_coins[idx]
+        td = target_dets[di]
+        sim = _appearance_similarity(
+            _crop_descriptor(ref_rgb, rc["cx"], rc["cy"], rc["r"]),
+            _crop_descriptor(target_rgb, td.cx, td.cy, td.r),
+        )
+        if sim >= APPEARANCE_MIN:
+            verified.append((idx, di, sim))
+        else:
+            rejected_dets.add(di)
+
+    # Build per-coin views. Reference coins that were not matched to a verified
+    # detection become "projected" (add a synthetic coin at the projected spot).
+    views: list[CoinView] = []
+    matched_by_ref: dict[int, tuple[int, float]] = {}
+    for idx, di, sim in verified:
+        matched_by_ref[idx] = (di, sim)
+
+    for idx, rc in enumerate(reference_coins):
+        if idx in matched_by_ref:
+            di, sim = matched_by_ref[idx]
+            td = target_dets[di]
+            views.append(CoinView(td.cx, td.cy, td.r, "matched", sim, td.confidence))
+        else:
+            px, py = _project(H, rc["cx"], rc["cy"], ref_scale, tgt_scale)
+            pr = max(1.0, _projected_radius(H, rc["cx"], rc["cy"], rc["r"], ref_scale, tgt_scale))
+            views.append(CoinView(px, py, pr, "projected", None, 1.0))
+
+    # Target detections with no verified match are candidate false positives.
+    matched_dets = {di for _, di, _ in verified}
+    for di, det in enumerate(target_dets):
+        if di in matched_dets or di in rejected_dets:
+            continue
+        views.append(CoinView(det.cx, det.cy, det.r, "unmatched", None, det.confidence))
+
+    return views, len(verified), sum(1 for v in views if v.source == "projected")
+
+
+def analyze_scene(
+    scene_id: str,
+    stems: list[str],
+    reference: str,
+    image_dir: Path,
+    detection: DetectionConfig,
+    color: ColorConfig,
+    config_hash: str,
+    reference_labels: dict[str, dict] | None = None,
+) -> SceneResult:
+    """Detect + correspond all images in a scene and improve detection.
+
+    ``reference_labels`` maps a reference coin index to a working-label dict
+    (used to seed reference denominations when the reference was already
+    labeled). Returns a :class:`SceneResult`.
+    """
+    if reference not in stems:
+        raise ValueError(f"reference '{reference}' not in scene stems {stems}")
+
+    # Detect every stem.
+    stem_data: dict[str, tuple[Path, np.ndarray, list[Detection]]] = {}
+    for stem in stems:
+        stem_data[stem] = _detect_stem(stem, image_dir, detection, color)
+
+    # Build the reference coin list.
+    ref_rgb = stem_data[reference][1]
+    ref_dets = stem_data[reference][2]
+    reference_coins: list[dict] = []
+    if reference_labels:
+        for idx, rc in enumerate(reference_labels):
+            reference_coins.append(
+                {
+                    "cx": rc["cx"],
+                    "cy": rc["cy"],
+                    "r": rc["r"],
+                    "denom": rc.get("denom"),
+                    "group": rc.get("group"),
+                }
+            )
+    else:
+        for det in ref_dets:
+            reference_coins.append(
+                {"cx": det.cx, "cy": det.cy, "r": det.r, "denom": det.denom, "group": det.group}
+            )
+
+    views: dict[str, list[CoinView]] = {reference: []}
+    for rc in reference_coins:
+        views[reference].append(CoinView(rc["cx"], rc["cy"], rc["r"], "reference", None, 1.0))
+
+    stats = {"matched": 0, "added": 0, "unmatched": 0}
+    low_inlier: list[str] = []
+
+    ref_gray, ref_scale = _gray_small(ref_rgb)
+    for stem in stems:
+        if stem == reference:
+            continue
+        path, rgb, dets = stem_data[stem]
+        tgt_gray, tgt_scale = _gray_small(rgb)
+        H, inliers = _homography(ref_gray, tgt_gray)
+        if H is None:
+            # Could not fit a stable homography; keep plain detections.
+            views[stem] = [CoinView(d.cx, d.cy, d.r, "detected", None, d.confidence) for d in dets]
+            low_inlier.append(stem)
+            stats["unmatched"] += len(dets)
+            continue
+        v, matched, added = _match_view(reference_coins, dets, rgb, ref_rgb, H, ref_scale, tgt_scale)
+        views[stem] = v
+        stats["matched"] += matched
+        stats["added"] += added
+        stats["unmatched"] += sum(1 for x in v if x.source == "unmatched")
+        if inliers < 2 * MIN_GOOD_MATCHES:
+            low_inlier.append(stem)
+
+    return SceneResult(
+        scene_id=scene_id,
+        stems=stems,
+        reference=reference,
+        config_hash=config_hash,
+        reference_coins=reference_coins,
+        views=views,
+        stats=stats,
+        low_inlier=low_inlier,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Propagation
+# --------------------------------------------------------------------------- #
+
+
+def propagate(
+    scene: SceneResult,
+    reference_denoms: dict[int, int],
+) -> dict[str, list[dict]]:
+    """Propagate denominations from the reference to every matched coin.
+
+    ``reference_denoms`` maps a reference coin index (``id``) to a denomination
+    in cents. Returns ``{stem: [object_dict...]}`` where matched/projected coins
+    inherit the denomination (and group) of their reference coin, and the
+    reference image's own coins are updated too.
+    """
+    out: dict[str, list[dict]] = {}
+    ref_denom_by_idx = reference_denoms
+    n_ref = len(scene.reference_coins)
+    for stem, coins in scene.views.items():
+        objs: list[dict] = []
+        for idx, v in enumerate(coins):
+            # Matched/projected coins (and every reference coin) carry the
+            # reference coin index as their id; unmatched/detected coins do not.
+            carries_id = stem == scene.reference or v.source in ("matched", "projected")
+            obj = {
+                "cx": v.cx,
+                "cy": v.cy,
+                "r": v.r,
+                "confidence": v.confidence,
+                "group": None,
+                "denom": None,
+                "id": idx if carries_id else None,
+                "source": v.source,
+            }
+            # Inherit the reference denomination. For the reference stem and every
+            # matched/projected coin, the *current* reference denominations (passed
+            # in from the saved reference labels) are the source of truth; fall back
+            # to the reference-coins snapshot for coins not yet labeled.
+            if carries_id and idx in ref_denom_by_idx:
+                denom = ref_denom_by_idx[idx]
+                obj["denom"] = denom
+                obj["group"] = GROUP_OF_DENOM[denom]
+            elif stem == scene.reference:
+                rc = scene.reference_coins[idx]
+                obj["denom"] = rc.get("denom")
+                obj["group"] = rc.get("group")
+            if obj["denom"] is not None and obj["group"] is None:
+                obj["group"] = GROUP_OF_DENOM[obj["denom"]]
+            objs.append(obj)
+        out[stem] = objs
+    return out

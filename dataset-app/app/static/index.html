@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Coin Labeling Tool</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <h1>Coin Labeling</h1>
+      <div id="progress-wrap">
+        <div id="progress-bar"></div>
+      </div>
+      <div id="progress-label">0 / 0 done</div>
+      <div id="image-list"></div>
+
+      <div id="scene-panel">
+        <div class="panel-header">
+          <span>Scenes</span>
+          <button id="btn-refresh-scenes" title="Reload scenes">↻</button>
+        </div>
+        <div id="scene-list"></div>
+        <div id="scene-ref-row">
+          <select id="scene-ref-select"></select>
+          <button id="btn-set-reference" title="Set the reference image for the selected scene">Ref</button>
+        </div>
+        <div id="scene-actions">
+          <button id="btn-analyze-scene" title="Run correspondence on the selected scene">Analyze</button>
+          <button id="btn-propagate-scene" title="Propagate reference denominations to the scene">Propagate</button>
+        </div>
+        <div id="scene-edit">
+          <button id="btn-split-scene" title="Split the scene at the current image">Split</button>
+          <button id="btn-merge-scene" title="Merge the selected scene with the next">Merge</button>
+        </div>
+        <div id="scene-stats">No scene selected</div>
+      </div>
+    </aside>
+
+    <main id="workspace">
+      <div id="toolbar">
+        <button id="btn-prev" title="Previous image (←)">←</button>
+        <button id="btn-next" title="Next image (→)">→</button>
+        <span id="image-title">—</span>
+        <span class="spacer"></span>
+        <button id="btn-add" title="Add coin manually (A)">Add coin</button>
+        <button id="btn-done" title="Mark image as done (Ctrl+S)">Mark done</button>
+        <button id="btn-export" title="Export dataset">Export dataset</button>
+      </div>
+
+      <div id="canvas-wrap">
+        <canvas id="canvas"></canvas>
+        <div id="loading-overlay">
+          <div class="spinner"></div>
+          <div id="loading-text">Loading…</div>
+        </div>
+        <div id="empty-hint">No images found in <code>datasets/custom-coin-ds/raw-images/</code>.</div>
+      </div>
+
+      <div id="denom-bar">
+        <span class="denom-label">Denomination:</span>
+        <button class="denom" data-denom="1">1c</button>
+        <button class="denom" data-denom="2">2c</button>
+        <button class="denom" data-denom="5">5c</button>
+        <button class="denom" data-denom="10">10c</button>
+        <button class="denom" data-denom="20">20c</button>
+        <button class="denom" data-denom="50">50c</button>
+        <button class="denom" data-denom="100">1€</button>
+        <button class="denom" data-denom="200">2€</button>
+        <span class="spacer"></span>
+        <span id="selected-info">No coin selected</span>
+        <button id="btn-delete" title="Delete selected (Del)">Delete</button>
+      </div>
+
+      <div id="status">Loading…</div>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

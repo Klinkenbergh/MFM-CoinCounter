@@ -1,0 +1,11 @@
+# Python / uv
+__pycache__/
+*.py[oc]
+.venv/
+
+# In-progress working labels + any generated dataset output
+data/
+
+# Local-only
+*.local
+*.local.*
