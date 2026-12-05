@@ -50,6 +50,7 @@ from app.core.labels import (
     export_dataset,
     read_working_state,
     write_working_state,
+    write_working_state_if_not_done,
 )
 
 app = FastAPI(title="Coin Labeling Tool")
@@ -466,18 +467,23 @@ def analyze_scene_endpoint(scene_id: str, payload: AnalyzeIn | None = None) -> J
                 rough_labels=rough_labels,
             )
             # Write the baseline per-stem objects (with ids) so the ids survive a
-            # refresh; preserve each image's `done` flag.
+            # refresh; preserve each image's `done` flag. Images already marked
+            # `done` are never overwritten — their labels are treated as final.
             ref_denoms = {
                 idx: rc["denom"] for idx, rc in enumerate(result.reference_coins) if rc.get("denom") is not None
             }
             objs_by_stem = propagate(result, ref_denoms)
+            skipped_done = 0
             for stem, objs in objs_by_stem.items():
-                _, done = read_working_state(WORKING_LABELS / f"{stem}.json")
-                write_working_state(WORKING_LABELS / f"{stem}.json", [Detection.from_dict(o) for o in objs], done)
+                written = write_working_state_if_not_done(
+                    WORKING_LABELS / f"{stem}.json", [Detection.from_dict(o) for o in objs]
+                )
+                if not written:
+                    skipped_done += 1
 
             SceneCache(CACHE_DIR).put(scene_id, result.to_dict())
             job.result = result.to_dict()
-            job.stats = result.stats
+            job.stats = {**result.stats, "skipped_done": skipped_done}
             job.status = "done"
             job.finished = time.time()
             print(
@@ -556,8 +562,9 @@ def rematch_endpoint(scene_id: str, payload: RematchIn | None = None) -> JSONRes
                 on_progress=on_progress,
             )
             for stem, dets in updated.items():
-                _, done = read_working_state(WORKING_LABELS / f"{stem}.json")
-                write_working_state(WORKING_LABELS / f"{stem}.json", dets, done)
+                # Never overwrite a `done` image's labels, even though the
+                # re-match already excluded done stems from its targets.
+                write_working_state_if_not_done(WORKING_LABELS / f"{stem}.json", dets)
             job.stats = {"matched": matched, "skipped": skipped}
             job.result = {"stem_objects": {stem: [d.to_dict() for d in dets] for stem, dets in updated.items()}}
             job.status = "done"
@@ -613,11 +620,18 @@ def propagate_endpoint(scene_id: str, payload: PropagateIn) -> JSONResponse:
         labels_by_stem[stem] = dets
 
     updated = propagate_denoms(labels_by_stem, payload.reference_denoms)
+    skipped_done = 0
     for stem, dets in updated.items():
-        _, done = read_working_state(WORKING_LABELS / f"{stem}.json")
-        write_working_state(WORKING_LABELS / f"{stem}.json", dets, done)
+        # Never overwrite a `done` image's labels — the human's denominations
+        # on finished images are treated as final.
+        if not write_working_state_if_not_done(WORKING_LABELS / f"{stem}.json", dets):
+            skipped_done += 1
     return JSONResponse(
-        {"scene_id": scene_id, "stem_objects": {stem: [d.to_dict() for d in dets] for stem, dets in updated.items()}}
+        {
+            "scene_id": scene_id,
+            "stem_objects": {stem: [d.to_dict() for d in dets] for stem, dets in updated.items()},
+            "skipped_done": skipped_done,
+        }
     )
 
 

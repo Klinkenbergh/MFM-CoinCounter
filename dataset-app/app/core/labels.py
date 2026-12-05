@@ -229,6 +229,26 @@ def read_working_labels(path: Path) -> list[Detection]:
     return detections
 
 
+def write_working_state_if_not_done(path: Path, detections: Iterable[Detection]) -> bool:
+    """Write working labels only if the image is not already marked ``done``.
+
+    Automated tools (scene analysis, denomination propagation, re-matching) call
+    this instead of :func:`write_working_state` so they can never overwrite an
+    image a human has confirmed as ``done`` — a done image's labels are treated
+    as final and left untouched. The image's existing ``done`` flag is preserved
+    for images that are written.
+
+    Returns ``True`` if the state was written, ``False`` if it was skipped
+    because the image is already marked ``done``.
+    """
+    path = Path(path)
+    _, existing_done = read_working_state(path)
+    if existing_done:
+        return False
+    write_working_state(path, detections, existing_done)
+    return True
+
+
 def write_working_labels(path: Path, detections: Iterable[Detection], done: bool = False) -> None:
     """Compatibility wrapper: write a :class:`Detection` list.
 

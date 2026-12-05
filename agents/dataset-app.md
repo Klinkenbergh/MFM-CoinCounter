@@ -104,3 +104,11 @@ Key points for agents:
 - **Only images marked `done` are exported** by default (`--include-undone` to
   force all). This is the gating that keeps partially-labeled images out of the
   training set.
+- **A `done` image is final.** The automated tools — scene *analyze*, *propagate*,
+  and *rematch* (both the web endpoints in `app/server.py` and the CLI) — write
+  labels through `app.core.labels.write_working_state_if_not_done`, which refuses
+  to overwrite any image whose working state is already `done` (its `done` flag
+  is preserved for images that are written). Only the human save / mark-done
+  endpoints (`POST /api/images/{stem}/labels`, `POST /api/images/{stem}/done`)
+  may write a `done` image, so agents should route any new automated label writes
+  through `write_working_state_if_not_done` rather than `write_working_state`.

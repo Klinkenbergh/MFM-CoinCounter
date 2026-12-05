@@ -91,12 +91,15 @@ runs cross-view correspondence so you only label one image per scene:
    `unmatched`). The result is cached on disk and includes the reference→view
    **homography** and each coin's **projected ellipse** (the perspective shape),
    so coins can later be cut out accurately. Coins matched in only one view are
-   flagged with a **red dashed ring** (`low_support`) for review.
+   flagged with a **red dashed ring** (`low_support`) for review. Images you've
+   already marked **done are never overwritten** — their labels are left exactly
+   as you saved them.
 3. Label the **reference** image's coins (each shows its id). **Propagate** then
    copies those denominations to every coin with the same id in the other images
    of the scene. Propagate is **non-destructive**: it works on the circles you've
    already verified/corrected and only fills in the denomination — moved, added,
-   or deleted circles are left exactly as you placed them.
+   or deleted circles are left exactly as you placed them. Images marked **done**
+   are skipped, so a finished image's labels never change.
 4. Step through the other images to **verify** circles and ids; correct any wrong
    id by re-assigning, or delete spurious coins. Unclassified circles (no group
    yet) are drawn **dashed and bright** so they stand out for review. Auto-save

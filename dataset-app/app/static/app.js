@@ -891,7 +891,8 @@ async function analyzeScene() {
     const lowN = (result.low_support || []).length;
     setStatus(
       `Scene ${scene.id}: ${result.stats.matched} matched, ${result.stats.added} added, ${result.stats.unmatched} unmatched` +
-      (lowN ? `; ${lowN} low-support coin(s) flagged` : "") + "."
+      (lowN ? `; ${lowN} low-support coin(s) flagged` : "") +
+      (result.stats.skipped_done ? `; ${result.stats.skipped_done} done image(s) left untouched` : "") + "."
     );
     selectScene(state.selectedScene);
     await refreshFromServer();
@@ -937,7 +938,9 @@ async function propagateScene() {
       (acc, objs) => acc + objs.filter((o) => o.denom != null).length, 0
     );
     console.log(`[propagate] scene ${scene.id} finished in ${dt.toFixed(1)}s — ${nDenoms} denomination(s) from reference, ${nUpdated} coin(s) now labeled.`);
-    setStatus(`Propagated ${nDenoms} denomination(s) across scene ${scene.id} (${nUpdated} coins labeled).`);
+    const skipped = data.skipped_done || 0;
+    setStatus(`Propagated ${nDenoms} denomination(s) across scene ${scene.id} (${nUpdated} coins labeled).` +
+      (skipped ? ` ${skipped} done image(s) left untouched.` : ""));
     await refreshFromServer();
     // Refresh the current view if it belongs to this scene.
     if (scene.stems.includes(state.stem)) await loadImage(state.index);

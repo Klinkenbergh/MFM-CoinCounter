@@ -184,7 +184,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 def cmd_rematch(args: argparse.Namespace) -> int:
     """Re-run cross-view matching on a scene's not-done images (no re-detection)."""
     from app.core.correspondence import rematch_scene, suggest_scenes
-    from app.core.labels import read_working_state, write_working_state
+    from app.core.labels import read_working_state, write_working_state_if_not_done
 
     raw = Path(args.raw)
     labels_dir = Path(args.labels)
@@ -215,8 +215,8 @@ def cmd_rematch(args: argparse.Namespace) -> int:
         labels_by_stem, done_stems=done_stems, snap_tol_frac=args.snap_tol_frac,
     )
     for stem, dets in updated.items():
-        _, done = read_working_state(labels_dir / f"{stem}.json")
-        write_working_state(labels_dir / f"{stem}.json", dets, done)
+        # Done images are never overwritten — their labels are treated as final.
+        write_working_state_if_not_done(labels_dir / f"{stem}.json", dets)
     print(f"  assigned {matched} coin(s), {skipped} image(s) skipped (could not align).")
     for stem in scene_stems:
         n = sum(1 for d in updated[stem] if d.id is not None and d.denom is not None)
