@@ -7,6 +7,18 @@ Trains euro-coin models on top of a frozen DINOv3 backbone. It ships two models
 (`dino-single` for single-coin classification, `dino-seg` for per-patch
 segmentation) and supports three DINOv3 backbone sizes (small / base / large).
 
+The repo has three parts:
+
+* **Training / evaluation** — the `coin_cntr` Python package (`src/coin_cntr/`),
+  driven by a CLI.
+* **Labeling tool** (`dataset-app/`) — turn raw photos of coins into a labeled
+  YOLO dataset you can train on.
+* **Android app** (`flutter-app/`) — run the trained classifier on a phone.
+
+Each part is independent; you only need the one you're using.
+
+---
+
 # Setup
 
 You need the dataset(s) and the DINOv3 checkpoints.
@@ -35,7 +47,16 @@ release (https://huggingface.co/Shio-Koube/Dinov3-reupload/tree/main):
 The legacy Meta checkpoint `models/dinov3_src/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth`
 is still supported (the default for the base model) for backward compatibility.
 
-# Usage
+Install the Python environment with **uv**:
+
+```shell
+uv sync                    # install runtime + dev deps
+uv run coin_cntr --help    # confirm the CLI is wired up
+```
+
+---
+
+# Training & evaluation
 
 The package ships a `coin_cntr` CLI (run through `uv`). Subcommands are generated
 from the model registry: each model has `train` and `eval`, plus a top-level
@@ -94,15 +115,49 @@ uv run coin_cntr crop --dataset datasets/euro-coins-dataset --out single_coin
 uv run coin_cntr --help
 ```
 
-Useful flags:
+## Augmentation & synthetic data
+
+The unified datasets apply **augmentation on by default** and can mix in
+**on-the-fly synthetic** coin-on-table images (useful when your real dataset is
+small). These are all CLI flags:
+
+```shell
+# Turn augmentation off
+uv run coin_cntr dino-single train --no-aug
+
+# Combine several datasets into one training set (repeatable and/or comma-separated)
+uv run coin_cntr dino-single train \
+  --dataset datasets/euro-coins-dataset,datasets/custom-coin-ds \
+  --dataset datasets/euro-coin-detection-tfngl
+
+# Add synthetic images: replace 30% of each epoch with synthetic samples
+uv run coin_cntr dino-single train --synthetic --synthetic-prob 0.3
+
+# ...or expand each epoch with 5x fresh synthetic samples per real sample
+uv run coin_cntr dino-single train --synthetic --synthetic-ratio 5
+
+# Multi-coin segmentation with synthetic full images (up to 6 coins each)
+uv run coin_cntr dino-seg train \
+  --synthetic --synthetic-prob 0.4 --synthetic-coins 6
+
+# The CPU data pipeline is often the bottleneck with synthetic images — use workers
+uv run coin_cntr dino-single train --synthetic --synthetic-ratio 5 --num-workers 8
+```
+
+Two ways to mix synthetic images: `--synthetic-prob` *replaces* a fraction of
+each epoch (the epoch stays the same size); `--synthetic-ratio` *expands* the
+epoch by appending `ratio` fresh synthetic samples per real sample. Validation
+always uses clean real data (no augmentation or synthetic samples).
+
+## Useful flags
 
 * `--dataset` is repeatable and/or comma-separated; several dataset roots are
   combined into one unified dataset (any mix of formats). Default:
   `datasets/euro-coins-dataset`.
 * `--dataset-name` selects the dataset kind from the registry. Defaults to
   `unified-single` (classification) / `unified-segmentation` (segmentation); the
-  legacy kinds `single-coin`, `euro-coin-detection`,
-  `euro-coin-segmentation`, `euro-coin-raw-segmentation` are also available.
+  legacy kinds `single-coin`, `euro-coin-detection`, `euro-coin-segmentation`,
+  `euro-coin-raw-segmentation` are also available.
 * `--backbone` switches the backbone size (`dinov3-vits16`, `dinov3-vitb16`,
   `dinov3-vitl16`); the checkpoint dir becomes `models/trained/<model>-<backbone>`.
 * `--split` picks a `train`/`valid`/`test` directory for folder-based datasets.
@@ -110,26 +165,133 @@ Useful flags:
 * `--test` evaluates the held-out test split (for raw datasets this is the
   deterministic image-level test split; for folder-based datasets it evaluates the
   whole selected split).
-* Data augmentation (`--no-aug`, `--no-context-crop`, `--aug-*`) and on-the-fly
-  synthetic images (`--synthetic`, `--synthetic-prob`, `--synthetic-coins`) are
-  configurable for the unified datasets.
+* `--no-aug`, `--no-context-crop`, `--aug-*`, `--synthetic`, `--synthetic-*`
+  control augmentation and synthetic images (see above).
 * Checkpoints store the per-epoch training/validation history, so the learning
   curves can be re-drawn on load without re-training.
 
+---
+
+# Labeling your own coin photos (dataset-app)
+
+The `dataset-app/` tool turns raw multi-coin photos into a labeled YOLO dataset
+that the training code can consume directly. It detects coins (classical circle
+detection), pre-classifies them by color (copper / gold / bimetallic), and gives
+you a **web app** to review and correct the detections, then exports a dataset.
+Because the photos are consecutive shots of the same layout, it groups them into
+**scenes** and lets you label just one reference image per scene — denominations
+propagate to the matching coins in the other photos.
+
+```shell
+cd dataset-app
+uv sync                          # install deps (numpy, pillow, opencv, fastapi, uvicorn)
+uv run uvicorn app.server:app --reload   # web app at http://127.0.0.1:8000/
+```
+
+The app works on `datasets/custom-coin-ds` by default: raw photos in
+`raw-images/`, in-progress labels in `dataset-app/data/labels/`, and the exported
+dataset written back to `datasets/custom-coin-ds/`. The UI walks you through
+detect → correct circles → assign denomination → **Mark done** → **Export**.
+Only images marked done are exported.
+
+There's also a CLI (`uv run python -m app.cli <cmd>`) with `detect`, `test`
+(evaluate against a labeled dataset), `export`, `scenes`, `analyze` (run
+cross-view correspondence on a scene), and `rematch`. See
+`dataset-app/README.md` for the full reference and keyboard shortcuts.
+
+Once exported, use the dataset as another root in training:
+
+```shell
+uv run coin_cntr dino-single train \
+  --dataset datasets/euro-coins-dataset,datasets/custom-coin-ds --epochs 10
+```
+
+---
+
+# Running the classifier on a phone (flutter-app)
+
+The `flutter-app/` is an Android app that runs the `dino-single` classifier
+on-device (via ONNX Runtime) and reports the predicted denomination plus latency.
+
+First, export the trained model to ONNX (all local, no cloud). The exported
+model takes an already-normalized `[1,3,160,160]` tensor, matching training:
+
+```shell
+uv run python scripts/export_onnx.py                     # fp32 -> models/trained/dino-single-dinov3-vits16/model.onnx
+uv run python scripts/export_onnx.py --quantize fp16     # halve the size (needs fp16 input)
+```
+
+Extra packages are needed for the export (not in the core deps):
+
+```shell
+uv pip install onnx onnxscript onnxruntime onnxconverter-common
+```
+
+The `model.onnx` is bundled into the app at
+`flutter-app/android/app/src/main/assets/model.onnx` (git-ignored). Then build and
+install:
+
+```shell
+cd flutter-app
+flutter pub get
+flutter build apk --debug
+adb install build/app/outputs/flutter-apk/app-debug.apk
+```
+
+**Tests:**
+
+```shell
+cd flutter-app
+flutter test                                   # unit tests (label mapping, result parsing)
+flutter test integration_test/inference_test.dart -d <device>   # on-device parity vs the Python reference
+```
+
+The app is single-coin only (pick or photograph one crop). It needs JDK 17+ and
+the Android SDK; see `agents/flutter-app/ENVIRONMENT.md` for the dev paths.
+
+---
+
 # Notebooks
 
-To execute a notebook, run
+Execute a notebook with:
 
 ```shell
 uv run jupyter nbconvert --to notebook --execute --inplace \
   notebooks/coin_classification_results.ipynb
 ```
 
-Two notebooks are available: `coin_classification_results.ipynb` (dino-single) and
-`coin_segmentation_results.ipynb` (dino-seg). By default they **load** the saved
-checkpoint (`MODE = "load"` at the top) and its recorded history, skipping the
-slow re-training; set `MODE = "train"` to train in-memory instead. The
-classification notebook plots the learning curves, correct/incorrect predictions
-and a confusion matrix, then evaluates the deterministic held-out test split of
-the same raw dataset (and compares the S/B/L backbones). The segmentation
-notebook does the same for the per-patch model.
+Three notebooks are available:
+
+* `coin_classification_results.ipynb` — dino-single: learning curves, correct/
+  incorrect predictions, confusion matrix, and evaluation on the deterministic
+  held-out test split (compares the S/B/L backbones).
+* `coin_segmentation_results.ipynb` — dino-seg: the same for the per-patch model.
+* `unified_data_pipeline.ipynb` — showcases the unified dataset pipeline: the
+  single reader, the three on-disk formats, and the augmentation / synthetic-data
+  knobs. Needs no training.
+
+By default the results notebooks **load** the saved checkpoint (`MODE = "load"`
+at the top) and its recorded history, skipping the slow re-training; set
+`MODE = "train"` to train in-memory instead.
+
+---
+
+# GPU sandbox (optional)
+
+For larger trainings, there's an SSH sandbox with an RTX 3060 Ti. A single setup
+script does the boilerplate (SSH config, connection check, GPU check, deps,
+rsync):
+
+```shell
+scripts/gpu-sandbox-setup.sh
+```
+
+See `agents/gpu-sandbox-short.md` for the quick start and the manual smoke test.
+The sandbox is only reachable from the local network.
+
+---
+
+# More documentation
+
+For detailed reference (model registry, dataset formats, checkpoint format, CLI
+flags, the labeling tool, and the app), see the docs in `agents/`.
