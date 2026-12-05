@@ -15,18 +15,29 @@ usually enough.
 ├── datasets/                 # Datasets (git-ignored).
 │   ├── euro-coins-dataset/   # Euro-coin dataset (images/ labels/ archive.zip).
 │   ├── euro-coin-detection-tfngl/  # Roboflow OBB detection dataset (train/ valid/ test/).
-│   ├── custom-coin-ds/       # Custom euro-coin dataset (raw-images/ labels/).
+│   ├── custom-coin-ds/       # Custom euro-coin dataset (raw-images/ labels/), built by dataset-app.
 │   └── backgrounds/          # Table-background images for synthetic data.
 ├── models/                   # Pretrained + trained weights (git-ignored).
 │   ├── dinov3_src/           # DINOv3 pretrained checkpoint.
 │   └── trained/<NAME>/       # Trained model checkpoints (written by the CLI).
 ├── notebooks/                # Jupyter notebooks.
 │   └── coin_classification_results.ipynb  # Executed notebook (results/figures).
+├── scripts/                  # Helper scripts (e.g. export_onnx.py for the Flutter app).
+├── flutter-app/              # Android app: on-device single-coin classifier (own Flutter project).
+├── dataset-app/              # Coin-labeling web tool (own uv project; see agents/dataset-app.md).
 ├── pyproject.toml            # Project metadata, deps, console script.
 ├── uv.lock                   # Locked dependency versions.
-├── README.md
-└── PROJECT_OVERVIEW.md       # Human-readable project overview.
+└── README.md
 ```
+
+The two companion apps are **independent of `src/coin_cntr/`** (they have their
+own projects/deps) and are documented separately:
+
+- **`flutter-app/`** — Android app that runs the `dino-single` classifier
+  on-device via ONNX Runtime. See [`agents/flutter-app/app.md`](flutter-app/app.md)
+  (built app) and `agents/flutter-app/ENVIRONMENT.md` / `SANDBOX_SETUP.md`.
+- **`dataset-app/`** — labeling tool that builds `datasets/custom-coin-ds/`
+  from raw photos. See [`agents/dataset-app.md`](dataset-app.md).
 
 ## The `coin_cntr` package
 

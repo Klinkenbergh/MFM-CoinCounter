@@ -10,7 +10,7 @@ Pipeline (all local, no cloud):
 
 The exported model takes an **already-normalized** ``[1,3,H,W]`` float tensor
 (ImageNet mean/std applied by the app), matching training exactly. See
-``agents/flutter-app/PLAN.md`` for the pipeline.
+``agents/flutter-app/app.md`` for the app and export pipeline.
 
 Usage
 -----
