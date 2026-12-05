@@ -1,0 +1,9 @@
+[project]
+name = "coincounter"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "ipywidgets>=8.1.9",
+    "kagglehub>=1.0.3",
+    "lightly-train>=0.18.0",
+]
