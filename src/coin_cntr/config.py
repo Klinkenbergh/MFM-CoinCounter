@@ -151,6 +151,7 @@ def _synthetic_to_serializable(data: dict) -> dict:
     d["template_roots"] = [str(p) for p in d["template_roots"]]
     d["num_coins_range"] = tuple(int(v) for v in d["num_coins_range"])
     d["scale_range"] = tuple(float(v) for v in d["scale_range"])
+    d["single_coin_fill"] = tuple(float(v) for v in d["single_coin_fill"])
     return d
 
 
@@ -161,4 +162,5 @@ def _synthetic_from_dict(data: dict) -> SyntheticConfig:
     data["template_roots"] = [Path(p) for p in data.get("template_roots", [])]
     data["num_coins_range"] = tuple(int(v) for v in data["num_coins_range"])
     data["scale_range"] = tuple(float(v) for v in data["scale_range"])
+    data["single_coin_fill"] = tuple(float(v) for v in data.get("single_coin_fill", (0.30, 0.50)))
     return SyntheticConfig(**data)

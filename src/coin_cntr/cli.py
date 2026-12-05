@@ -162,11 +162,19 @@ def _build_synthetic_config(args, base: SyntheticConfig | None) -> SyntheticConf
         overrides["scale_range"] = (lo, hi)
     if args.synthetic_backgrounds is not None:
         overrides["backgrounds_dir"] = Path(args.synthetic_backgrounds)
+    if args.synthetic_single_fill_min is not None or args.synthetic_single_fill_max is not None:
+        lo = args.synthetic_single_fill_min if args.synthetic_single_fill_min is not None else src.single_coin_fill[0]
+        hi = args.synthetic_single_fill_max if args.synthetic_single_fill_max is not None else src.single_coin_fill[1]
+        overrides["single_coin_fill"] = (lo, hi)
+    if args.synthetic_multi_margin is not None:
+        overrides["multi_coin_margin"] = args.synthetic_multi_margin
     data = {
         "enabled": overrides.get("enabled", src.enabled),
         "backgrounds_dir": overrides.get("backgrounds_dir", src.backgrounds_dir),
         "num_coins_range": overrides.get("num_coins_range", src.num_coins_range),
         "scale_range": overrides.get("scale_range", src.scale_range),
+        "single_coin_fill": overrides.get("single_coin_fill", src.single_coin_fill),
+        "multi_coin_margin": overrides.get("multi_coin_margin", src.multi_coin_margin),
         "template_roots": src.template_roots,
         "max_templates_per_class": src.max_templates_per_class,
     }
@@ -320,8 +328,11 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-synthetic", action="store_true", help="Disable synthetic images (overrides a resumed config).")
     parser.add_argument("--synthetic-prob", type=float, default=None, help="Fraction of samples replaced by synthetic ones (default: 0.3).")
     parser.add_argument("--synthetic-coins", type=int, default=None, help="Max coins per synthetic multi-coin image (default: 4).")
-    parser.add_argument("--synthetic-scale-min", type=float, default=None, help="Synthetic coin side as fraction of background, min (default: 0.08).")
-    parser.add_argument("--synthetic-scale-max", type=float, default=None, help="Synthetic coin side as fraction of background, max (default: 0.20).")
+    parser.add_argument("--synthetic-scale-min", type=float, default=None, help="Synthetic coin side as fraction of background, min (default: 0.12).")
+    parser.add_argument("--synthetic-scale-max", type=float, default=None, help="Synthetic coin side as fraction of background, max (default: 0.25).")
+    parser.add_argument("--synthetic-single-fill-min", type=float, default=None, help="Single-coin synthetic: coin fill fraction of frame, min (default: 0.30).")
+    parser.add_argument("--synthetic-single-fill-max", type=float, default=None, help="Single-coin synthetic: coin fill fraction of frame, max (default: 0.50).")
+    parser.add_argument("--synthetic-multi-margin", type=float, default=None, help="Multi-coin synthetic: background margin around the coins as a fraction of their bbox (default: 0.25).")
     parser.add_argument("--synthetic-backgrounds", type=Path, default=None, help="Background (table) image directory (default: datasets/backgrounds).")
 
 

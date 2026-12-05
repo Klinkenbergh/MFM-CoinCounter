@@ -96,8 +96,11 @@ Synthetic-image options (unified datasets only; off by default):
 | `--no-synthetic` | off | Disable synthetic images (overrides a resumed config). |
 | `--synthetic-prob X` | `0.3` | Fraction of samples replaced by synthetic ones. |
 | `--synthetic-coins N` | `4` | Max coins per synthetic multi-coin image. |
-| `--synthetic-scale-min X` | `0.08` | Synthetic coin side as fraction of background, min. |
-| `--synthetic-scale-max X` | `0.20` | Synthetic coin side as fraction of background, max. |
+| `--synthetic-scale-min X` | `0.12` | Synthetic coin side as fraction of background, min. |
+| `--synthetic-scale-max X` | `0.25` | Synthetic coin side as fraction of background, max. |
+| `--synthetic-single-fill-min X` | `0.30` | Single-coin synthetic: coin fill fraction of frame, min. |
+| `--synthetic-single-fill-max X` | `0.50` | Single-coin synthetic: coin fill fraction of frame, max. |
+| `--synthetic-multi-margin X` | `0.25` | Multi-coin synthetic: background margin around the coins (fraction of bbox). |
 | `--synthetic-backgrounds DIR` | `datasets/backgrounds` | Background (table) image directory. |
 
 ### `eval`

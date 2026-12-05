@@ -11,8 +11,11 @@ on the fly, so nothing is written to disk and the number of synthetic images is
 unbounded.
 
 * **Single-coin** — one coin is pasted at a random position; the label is its class.
+  The background is cropped around the coin so it fills
+  :attr:`SyntheticConfig.single_coin_fill` of the frame.
 * **Multi-coin** — several non-overlapping coins are pasted; the annotations are
-  the placed bounding boxes and classes.
+  the placed bounding boxes and classes. The background is cropped around the
+  placed coins (plus :attr:`SyntheticConfig.multi_coin_margin`).
 """
 
 from __future__ import annotations
@@ -53,7 +56,14 @@ class SyntheticConfig:
     enabled: bool = False
     backgrounds_dir: Path = Path("datasets/backgrounds")
     num_coins_range: tuple[int, int] = (1, 4)
-    scale_range: tuple[float, float] = (0.08, 0.20)
+    scale_range: tuple[float, float] = (0.12, 0.25)
+    #: For single-coin synthetic images the background is cropped around the
+    #: coin so the coin fills this fraction of the frame (the coin is otherwise
+    #: tiny on the large 4000x3000 background tables).
+    single_coin_fill: tuple[float, float] = (0.30, 0.50)
+    #: Padding around the placed coins when cropping the background for multi-coin
+    #: synthetic images (as a fraction of the coins' bounding-box size).
+    multi_coin_margin: float = 0.25
     template_roots: list[Path] = field(default_factory=list)
     max_templates_per_class: int = 200
 
@@ -167,17 +177,37 @@ class SyntheticGenerator:
         return scaled, cls
 
     def generate_single(self, rng: random.Random) -> tuple[Image.Image, int, tuple[float, float, float, float]]:
-        """Return ``(background_with_one_coin, class, coin_bbox)``."""
+        """Return ``(background_with_one_coin, class, coin_bbox)``.
+
+        The background is cropped to a square region around the coin so the coin
+        fills a target fraction (:attr:`SyntheticConfig.single_coin_fill`) of the
+        frame, instead of being tiny on the large background table.
+        """
         bg = self._pick_background(rng)
         tmpl, cls = self._pick_scaled_template(rng, bg.size)
         x = rng.randint(0, max(0, bg.width - tmpl.width))
         y = rng.randint(0, max(0, bg.height - tmpl.height))
         bg.paste(tmpl, (x, y), tmpl)
-        bbox = (float(x), float(y), float(x + tmpl.width), float(y + tmpl.height))
-        return bg, cls, bbox
+
+        # Crop a square around the coin so the coin fills `single_coin_fill`.
+        cw, ch = tmpl.size
+        fill = rng.uniform(*self.config.single_coin_fill)
+        side = min(max(cw, ch) / fill, float(bg.width), float(bg.height))
+        half = side / 2
+        cx, cy = x + cw / 2, y + ch / 2
+        x1 = max(0.0, min(cx - half, bg.width - side))
+        y1 = max(0.0, min(cy - half, bg.height - side))
+        x1, y1 = int(round(x1)), int(round(y1))
+        crop = bg.crop((x1, y1, x1 + int(round(side)), y1 + int(round(side))))
+        bbox = (float(x - x1), float(y - y1), float(x + cw - x1), float(y + ch - y1))
+        return crop, cls, bbox
 
     def generate_multi(self, rng: random.Random) -> tuple[Image.Image, list[CoinAnnotation]]:
-        """Return ``(background_with_several_nonoverlapping_coins, annotations)``."""
+        """Return ``(background_with_several_nonoverlapping_coins, annotations)``.
+
+        The background is cropped around the placed coins (plus a margin) so the
+        coins fill more of the frame instead of being tiny on the large table.
+        """
         bg = self._pick_background(rng)
         lo, hi = self.config.num_coins_range
         target = rng.randint(lo, hi)
@@ -198,4 +228,27 @@ class SyntheticGenerator:
         if not annotations:
             bg, cls, bbox = self.generate_single(rng)
             return bg, [CoinAnnotation(bbox=bbox, cls=cls)]
-        return bg, annotations
+        return self._crop_to_annotations(bg, annotations)
+
+    def _crop_to_annotations(
+        self, bg: Image.Image, annotations: list[CoinAnnotation]
+    ) -> tuple[Image.Image, list[CoinAnnotation]]:
+        """Crop ``bg`` to the coins' bounding box plus a margin, shifting the boxes."""
+        xs = [a.bbox[0] for a in annotations] + [a.bbox[2] for a in annotations]
+        ys = [a.bbox[1] for a in annotations] + [a.bbox[3] for a in annotations]
+        ux1, uy1, ux2, uy2 = min(xs), min(ys), max(xs), max(ys)
+        margin = self.config.multi_coin_margin * max(ux2 - ux1, uy2 - uy1)
+        x1 = max(0.0, ux1 - margin)
+        y1 = max(0.0, uy1 - margin)
+        x2 = min(float(bg.width), ux2 + margin)
+        y2 = min(float(bg.height), uy2 + margin)
+        x1, y1, x2, y2 = int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2))
+        crop = bg.crop((x1, y1, x2, y2))
+        shifted = [
+            CoinAnnotation(
+                bbox=(a.bbox[0] - x1, a.bbox[1] - y1, a.bbox[2] - x1, a.bbox[3] - y1),
+                cls=a.cls,
+            )
+            for a in annotations
+        ]
+        return crop, shifted
