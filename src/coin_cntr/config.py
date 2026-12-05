@@ -89,6 +89,7 @@ class TrainConfig:
     augment: AugmentationConfig | None = None
     synthetic: SyntheticConfig | None = None
     synthetic_prob: float = 0.0
+    synthetic_ratio: float = 0.0
 
     def to_dict(self) -> dict:
         d = asdict(self)

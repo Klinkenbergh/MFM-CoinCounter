@@ -85,7 +85,12 @@ class UnifiedCoinDataset(Dataset):
     synthetic:
         Optional :class:`SyntheticConfig`; enables on-the-fly synthetic images.
     synthetic_prob:
-        Fraction of samples replaced by synthetic ones (default 0 = off).
+        Fraction of samples *replaced* by synthetic ones (default 0 = off).
+    synthetic_ratio:
+        Number of synthetic samples *added per real sample* each epoch, so the
+        epoch grows by ``synthetic_ratio * N`` (default 0 = off). When set, it
+        takes precedence over ``synthetic_prob`` and every real sample is still
+        seen every epoch.
     """
 
     def __init__(
@@ -105,6 +110,7 @@ class UnifiedCoinDataset(Dataset):
         min_size: int = 1,
         synthetic: SyntheticConfig | None = None,
         synthetic_prob: float = 0.0,
+        synthetic_ratio: float = 0.0,
     ):
         if task not in ("classification", "segmentation"):
             raise ValueError(f"task must be 'classification' or 'segmentation', got {task!r}")
@@ -115,6 +121,7 @@ class UnifiedCoinDataset(Dataset):
         self.pad = pad
         self.min_size = min_size
         self.synthetic_prob = synthetic_prob
+        self.synthetic_ratio = synthetic_ratio
         self.synthetic = None
         self._rng = random.Random(seed)
 
@@ -127,7 +134,9 @@ class UnifiedCoinDataset(Dataset):
             self.context_crop = False
 
         # Build synthetic generator from the same roots (unless template_roots given).
-        if synthetic is not None and synthetic.enabled and synthetic_prob > 0:
+        # It is used either to replace samples (``synthetic_prob``) or to extend the
+        # epoch (``synthetic_ratio``), so enable it when either is set.
+        if synthetic is not None and synthetic.enabled and (synthetic_prob > 0 or synthetic_ratio > 0):
             template_roots = synthetic.template_roots or roots
             template_records: list = []
             for tr in template_roots:
@@ -140,6 +149,13 @@ class UnifiedCoinDataset(Dataset):
         self.samples = self._build_samples(records)
         if limit is not None and limit < len(self.samples):
             self.samples = self.samples[:limit]
+        # In "expand" mode (``synthetic_ratio``) the dataset grows by N * ratio
+        # synthetic samples appended after the real ones, so each epoch sees every
+        # real sample *plus* ``ratio`` fresh synthetic ones per real sample.
+        self._n_real = len(self.samples)
+        self._synthetic_count = (
+            int(round(self.synthetic_ratio * self._n_real)) if (self.synthetic is not None and self.synthetic_ratio > 0) else 0
+        )
 
     # -- sample construction -------------------------------------------------
 
@@ -163,10 +179,16 @@ class UnifiedCoinDataset(Dataset):
     # -- dataset protocol ----------------------------------------------------
 
     def __len__(self) -> int:
-        return len(self.samples)
+        return self._n_real + self._synthetic_count
 
     def __getitem__(self, idx: int):
-        if self.synthetic is not None and self._rng.random() < self.synthetic_prob:
+        # In "expand" mode the first ``_n_real`` indices are real samples and the
+        # remaining ``_synthetic_count`` generate fresh synthetic samples. The
+        # legacy "replace" mode (``synthetic_prob``) is only used when not expanding.
+        if self._synthetic_count > 0:
+            if idx >= self._n_real:
+                return self._synthetic_item()
+        elif self.synthetic is not None and self.synthetic_prob > 0 and self._rng.random() < self.synthetic_prob:
             return self._synthetic_item()
         if self.task == "classification":
             return self._classification_item(self.samples[idx])
@@ -265,6 +287,7 @@ class UnifiedSingleCoinDataset(UnifiedCoinDataset):
         min_size: int = 1,
         synthetic: SyntheticConfig | None = None,
         synthetic_prob: float = 0.0,
+        synthetic_ratio: float = 0.0,
     ):
         super().__init__(
             root,
@@ -281,6 +304,7 @@ class UnifiedSingleCoinDataset(UnifiedCoinDataset):
             min_size=min_size,
             synthetic=synthetic,
             synthetic_prob=synthetic_prob,
+            synthetic_ratio=synthetic_ratio,
         )
 
 
@@ -305,6 +329,7 @@ class UnifiedSegmentationDataset(UnifiedCoinDataset):
         min_size: int = 1,
         synthetic: SyntheticConfig | None = None,
         synthetic_prob: float = 0.0,
+        synthetic_ratio: float = 0.0,
     ):
         super().__init__(
             root,
@@ -319,4 +344,5 @@ class UnifiedSegmentationDataset(UnifiedCoinDataset):
             min_size=min_size,
             synthetic=synthetic,
             synthetic_prob=synthetic_prob,
+            synthetic_ratio=synthetic_ratio,
         )

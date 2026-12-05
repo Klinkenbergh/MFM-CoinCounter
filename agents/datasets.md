@@ -272,10 +272,20 @@ is written to disk; the number of synthetic images is unbounded.
 # Enable synthetic images (30% of samples replaced by synthetic ones)
 uv run coin_cntr dino-single train --synthetic --synthetic-prob 0.3
 
+# Expand each epoch with 5× synthetic samples (adds 5 fresh synthetic samples per
+# real sample, so every real sample is still seen each epoch)
+uv run coin_cntr dino-single train --synthetic --synthetic-ratio 5
+
 # Multi-coin segmentation with synthetic full images (up to 6 coins each)
 uv run coin_cntr dino-seg train \
   --synthetic --synthetic-prob 0.4 --synthetic-coins 6
 ```
+
+There are two ways to mix synthetic images: `--synthetic-prob` *replaces* a
+fraction of each epoch (the epoch stays the same size), while `--synthetic-ratio`
+*expands* the epoch by appending `ratio` fresh synthetic samples per real sample.
+For a small real dataset, `--synthetic-ratio` is usually preferable. Validation
+always uses clean real data (no augmentation or synthetic samples).
 
 See `AugmentationConfig` / `SyntheticConfig` for the full field list; every field
 can be set via a `--aug-*` / `--synthetic-*` CLI flag (see

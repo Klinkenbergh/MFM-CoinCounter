@@ -94,7 +94,8 @@ Synthetic-image options (unified datasets only; off by default):
 |--------|---------|-------------|
 | `--synthetic` | off | Enable on-the-fly synthetic coin-on-table images. |
 | `--no-synthetic` | off | Disable synthetic images (overrides a resumed config). |
-| `--synthetic-prob X` | `0.3` | Fraction of samples replaced by synthetic ones. |
+| `--synthetic-prob X` | `0.3` | Fraction of samples **replaced** by synthetic ones (legacy replace mode). |
+| `--synthetic-ratio X` | off | Synthetic samples **added** per real sample each epoch (expands the epoch; takes precedence over `--synthetic-prob`). |
 | `--synthetic-coins N` | `4` | Max coins per synthetic multi-coin image. |
 | `--synthetic-scale-min X` | `0.12` | Synthetic coin side as fraction of background, min. |
 | `--synthetic-scale-max X` | `0.25` | Synthetic coin side as fraction of background, max. |
@@ -102,6 +103,13 @@ Synthetic-image options (unified datasets only; off by default):
 | `--synthetic-single-fill-max X` | `0.50` | Single-coin synthetic: coin fill fraction of frame, max. |
 | `--synthetic-multi-margin X` | `0.25` | Multi-coin synthetic: background margin around the coins (fraction of bbox). |
 | `--synthetic-backgrounds DIR` | `datasets/backgrounds` | Background (table) image directory. |
+
+> **Two ways to mix synthetic images.** `--synthetic-prob` *replaces* a fraction of
+> each epoch with synthetic samples (the epoch stays the same size). `--synthetic-ratio`
+> *expands* the epoch: it appends `ratio` fresh synthetic samples per real sample, so
+> every real sample is still seen each epoch. For a small real dataset, `--synthetic-ratio`
+> (e.g. `5` for 5× synthetic) is usually the better choice. Both require `--synthetic`.
+> Validation is always clean real data (no augmentation or synthetic samples).
 
 ### `eval`
 

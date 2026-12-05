@@ -209,6 +209,7 @@ def _build_dataset(
         kwargs["augment"] = config.augment
         kwargs["synthetic"] = config.synthetic
         kwargs["synthetic_prob"] = config.synthetic_prob
+        kwargs["synthetic_ratio"] = config.synthetic_ratio
     accepted = set(inspect.signature(factory).parameters)
     kwargs = {k: v for k, v in kwargs.items() if k in accepted}
     return factory(dataset_roots, **kwargs)
@@ -229,7 +230,9 @@ def _make_train_val_loaders(
     Returns ``(train_loader, val_loader, n_train, n_val)``.
     """
     train_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "train")
-    val_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "val")
+    # Validation is always clean: no augmentation and no synthetic samples, so the
+    # reported val metric reflects real-image performance (matching ``eval``).
+    val_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "val", for_eval=True)
     if len(train_ds) + len(val_ds) == 0:
         raise RuntimeError(f"No samples found in {dataset_roots}")
     train_loader = DataLoader(train_ds, batch_size=config.batch_size, shuffle=True, num_workers=0)
@@ -326,7 +329,8 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     # -- synthetic images ----------------------------------------------------
     parser.add_argument("--synthetic", action="store_true", help="Enable on-the-fly synthetic coin-on-table images.")
     parser.add_argument("--no-synthetic", action="store_true", help="Disable synthetic images (overrides a resumed config).")
-    parser.add_argument("--synthetic-prob", type=float, default=None, help="Fraction of samples replaced by synthetic ones (default: 0.3).")
+    parser.add_argument("--synthetic-prob", type=float, default=None, help="Fraction of samples replaced by synthetic ones (default: 0.3 when --synthetic is set).")
+    parser.add_argument("--synthetic-ratio", type=float, default=None, help="Synthetic samples added per real sample each epoch (expands the epoch; takes precedence over --synthetic-prob).")
     parser.add_argument("--synthetic-coins", type=int, default=None, help="Max coins per synthetic multi-coin image (default: 4).")
     parser.add_argument("--synthetic-scale-min", type=float, default=None, help="Synthetic coin side as fraction of background, min (default: 0.12).")
     parser.add_argument("--synthetic-scale-max", type=float, default=None, help="Synthetic coin side as fraction of background, max (default: 0.25).")
@@ -373,15 +377,20 @@ def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -
     dataset = _parse_dataset_roots(getattr(args, "dataset", None)) or src.dataset
 
     # When synthetic images are enabled but the user did not give an explicit
-    # probability, use a sensible default so ``--synthetic`` actually has an
+    # probability/ratio, use a sensible default so ``--synthetic`` actually has an
     # effect (otherwise synthetic_prob stays 0.0 and no sample is replaced).
     synthetic_prob = pick("synthetic_prob", src.synthetic_prob)
-    if (
-        getattr(args, "synthetic", False)
-        and args.synthetic_prob is None
-        and synthetic_prob == 0.0
-    ):
-        synthetic_prob = 0.3
+    synthetic_ratio = pick("synthetic_ratio", src.synthetic_ratio)
+    if getattr(args, "synthetic", False):
+        if args.synthetic_ratio is not None:
+            # "Expand" mode: add ``ratio`` synthetic samples per real sample each
+            # epoch. This supersedes the replace-mode probability.
+            synthetic_ratio = args.synthetic_ratio
+            synthetic_prob = 0.0
+        elif args.synthetic_prob is not None:
+            synthetic_prob = args.synthetic_prob
+        elif synthetic_prob == 0.0 and synthetic_ratio == 0.0:
+            synthetic_prob = 0.3
 
     return TrainConfig(
         dataset=dataset,
@@ -399,6 +408,7 @@ def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -
         augment=_build_augment_config(args, src.augment),
         synthetic=_build_synthetic_config(args, src.synthetic),
         synthetic_prob=synthetic_prob,
+        synthetic_ratio=synthetic_ratio,
     )
 
 
