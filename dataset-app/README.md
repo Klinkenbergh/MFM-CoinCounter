@@ -78,16 +78,26 @@ groups them into **scenes** (by timestamp gap, configurable — default 15 s) an
 runs cross-view correspondence so you only label one image per scene:
 
 1. The **Scenes** panel (bottom-left) lists the suggested grouping. You can
-   merge/split scenes and pick the **reference** image for each.
-2. **Analyze** runs detection + correspondence for the selected scene: every
-   image's coins are matched across views (homography + appearance), missed
-   coins are added (source `projected`), and spurious detections are flagged
-   (source `unmatched`). The result is cached on disk.
+   merge/split scenes and pick the **reference** image for each. Selecting a
+   scene highlights its images in the image list (blue tint + `S<id>` badge), and
+   an **Add to scene / Remove from scene** toggle moves the current image
+   into/out of the selected scene.
+2. **Analyze** runs detection + correspondence for the selected scene on a
+   background job: a progress bar in the panel shows "Analyzing scene X: 5/12
+   images (…stem…)" while it runs, and the browser console logs when it starts
+   and finishes (duration + matched/added/unmatched counts). Every image's coins
+   are matched across views (homography + appearance), missed coins are added
+   (source `projected`), and spurious detections are flagged (source
+   `unmatched`). The result is cached on disk.
 3. Label the **reference** image's coins (each shows its id). **Propagate** then
-   copies those denominations to every coin with the same id in the other
-   images of the scene.
+   copies those denominations to every coin with the same id in the other images
+   of the scene. Propagate is **non-destructive**: it works on the circles you've
+   already verified/corrected and only fills in the denomination — moved, added,
+   or deleted circles are left exactly as you placed them.
 4. Step through the other images to **verify** circles and ids; correct any wrong
-   id by re-assigning, or delete spurious coins. Auto-save persists everything.
+   id by re-assigning, or delete spurious coins. Unclassified circles (no group
+   yet) are drawn **dashed and bright** so they stand out for review. Auto-save
+   persists everything.
 5. **Mark done** each verified image; export only includes done images.
 
 ### Keyboard shortcuts

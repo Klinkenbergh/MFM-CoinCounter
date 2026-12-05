@@ -27,6 +27,7 @@ const state = {
   scenes: [], // confirmed [{id, stems, reference}]
   selectedScene: -1,
   sceneResults: {}, // scene_id -> analysis result
+  analysisRunning: false,
 };
 
 // Pan/zoom view transform: screen = image * scale + (tx, ty)
@@ -49,6 +50,7 @@ const sceneList = document.getElementById("scene-list");
 const sceneStats = document.getElementById("scene-stats");
 const sceneRefSelect = document.getElementById("scene-ref-select");
 const doneBtn = document.getElementById("btn-done");
+const analyzeBtn = document.getElementById("btn-analyze-scene");
 
 // --- Helpers --------------------------------------------------------------
 
@@ -60,6 +62,10 @@ async function fetchJSON(url) {
 
 function setStatus(msg) {
   statusEl.textContent = msg;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function setLoading(text) {
@@ -131,12 +137,15 @@ function drawCoin(i) {
   const c = imgToScreen(obj.cx, obj.cy);
   const r = obj.r * view.scale;
   const group = displayGroup(obj);
-  const color = group ? GROUP_COLORS[group] : "#888";
+  const hasGroup = !!group;
+  const color = hasGroup ? GROUP_COLORS[group] : "#e0e0ea";
   ctx.beginPath();
   ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
   ctx.strokeStyle = color;
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = hasGroup ? 2.5 : 3;
+  if (!hasGroup) ctx.setLineDash([6, 4]); // dashed = unclassified / needs review
   ctx.stroke();
+  ctx.setLineDash([]);
 
   // Denomination label near the circle.
   if (obj.denom != null) {
@@ -371,12 +380,20 @@ addModeEl.addEventListener("click", () => setAddMode(!addMode));
 
 function refreshList() {
   imageList.innerHTML = "";
+  const scene = state.scenes[state.selectedScene];
   state.images.forEach((img, i) => {
+    const inScene = scene && scene.stems.includes(img.stem);
     const item = document.createElement("div");
-    item.className = "image-item" + (i === state.index ? " active" : "");
+    item.className = "image-item" + (i === state.index ? " active" : "") + (inScene ? " in-scene" : "");
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = img.stem;
+    if (inScene) {
+      const sceneBadge = document.createElement("span");
+      sceneBadge.className = "scene-badge";
+      sceneBadge.textContent = `S${scene.id}`;
+      item.appendChild(sceneBadge);
+    }
     const badge = document.createElement("span");
     badge.className = "badge " + (img.status === "done" ? "done" : img.status === "in-progress" ? "in-progress" : "");
     badge.textContent = img.status === "done" ? "✓" : img.status === "in-progress" ? "…" : "";
@@ -484,6 +501,7 @@ async function loadImage(index) {
     render();
     updateDenomBar();
     updateSidebarSelection();
+    updateSceneMembership();
   } catch (err) {
     if (seq !== loadSeq) return;
     clearLoading();
@@ -565,7 +583,8 @@ function nextImage() { loadImage(state.index + 1); }
 async function loadScenes() {
   const data = await fetchJSON("/api/scenes");
   state.scenes = data.confirmed;
-  renderSceneList();
+  if (state.selectedScene < 0 && state.scenes.length) state.selectedScene = 0;
+  selectScene(state.selectedScene);
 }
 
 function renderSceneList() {
@@ -605,6 +624,56 @@ function selectScene(i) {
   state.selectedScene = i;
   renderSceneList();
   updateSceneStats();
+  updateSceneMembership();
+  refreshList();
+}
+
+function updateSceneMembership() {
+  const scene = state.scenes[state.selectedScene];
+  const label = document.getElementById("scene-member-label");
+  const btn = document.getElementById("btn-toggle-scene");
+  if (!scene || !state.stem) {
+    label.textContent = "No scene selected";
+    btn.textContent = "Add to scene";
+    btn.disabled = true;
+    return;
+  }
+  btn.disabled = false;
+  const inScene = scene.stems.includes(state.stem);
+  if (inScene) {
+    label.textContent = `In scene ${scene.id}`;
+    btn.textContent = "Remove from scene";
+    btn.classList.add("active");
+  } else {
+    label.textContent = `Not in scene ${scene.id}`;
+    btn.textContent = "Add to scene";
+    btn.classList.remove("active");
+  }
+}
+
+async function toggleSceneMembership() {
+  const scene = state.scenes[state.selectedScene];
+  if (!scene || !state.stem) return;
+  const pos = scene.stems.indexOf(state.stem);
+  if (pos >= 0) {
+    if (scene.stems.length <= 1) {
+      setStatus("Cannot remove the last image of a scene.");
+      return;
+    }
+    scene.stems.splice(pos, 1);
+    if (scene.reference === state.stem) scene.reference = scene.stems[0];
+    setStatus(`Removed ${state.stem} from scene ${scene.id}.`);
+  } else {
+    scene.stems.push(state.stem);
+    setStatus(`Added ${state.stem} to scene ${scene.id}.`);
+  }
+  try {
+    await saveScenes();
+  } catch (e) {
+    setStatus("Error: " + e.message);
+    return;
+  }
+  selectScene(state.selectedScene);
 }
 
 function updateSceneStats() {
@@ -639,11 +708,56 @@ async function setReference() {
   setStatus(`Reference for scene ${scene.id} set to ${stem}.`);
 }
 
+function updateSceneProgress(job, scene) {
+  const el = document.getElementById("scene-progress");
+  const text = document.getElementById("scene-progress-text");
+  const bar = document.getElementById("scene-progress-bar");
+  if (job.status === "running" || job.status === "pending") {
+    el.classList.remove("hidden");
+    const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
+    bar.style.width = pct + "%";
+    text.textContent = `Analyzing scene ${scene.id}: ${job.done}/${job.total} images${job.current_stem ? ` (${job.current_stem})` : ""}`;
+  } else {
+    hideSceneProgress();
+  }
+}
+
+function hideSceneProgress() {
+  const el = document.getElementById("scene-progress");
+  if (el) el.classList.add("hidden");
+}
+
+async function pollAnalysisJob(jobId, scene, t0) {
+  while (true) {
+    const job = await fetchJSON(`/api/jobs/${jobId}`);
+    updateSceneProgress(job, scene);
+    if (job.status === "done" || job.status === "error") {
+      hideSceneProgress();
+      if (job.status === "error") throw new Error(job.error || "analysis failed");
+      const dt = (performance.now() - t0) / 1000;
+      console.log(
+        `[analyze] scene ${scene.id} finished in ${dt.toFixed(1)}s — ` +
+        `${job.stats.matched} matched, ${job.stats.added} added, ${job.stats.unmatched} unmatched.`
+      );
+      return job;
+    }
+    await sleep(500);
+  }
+}
+
 async function analyzeScene() {
   const scene = state.scenes[state.selectedScene];
   if (!scene) return;
+  if (state.analysisRunning) {
+    setStatus("An analysis is already running.");
+    return;
+  }
+  const t0 = performance.now();
+  console.log(`[analyze] scene ${scene.id} started (${scene.stems.length} images, reference ${scene.reference})`);
   setStatus(`Analyzing scene ${scene.id}…`);
   setLoading("Running correspondence…");
+  state.analysisRunning = true;
+  analyzeBtn.disabled = true;
   try {
     const res = await fetch(`/api/scenes/${scene.id}/analyze`, { method: "POST" });
     if (!res.ok) {
@@ -651,20 +765,30 @@ async function analyzeScene() {
       throw new Error(detail.detail || `analyze failed: ${res.status}`);
     }
     const data = await res.json();
-    state.sceneResults[scene.id] = data;
-    setStatus(`Scene ${scene.id}: ${data.stats.matched} matched, ${data.stats.added} added, ${data.stats.unmatched} unmatched.`);
+    console.log(`[analyze] scene ${scene.id} queued as job ${data.job_id} (${data.total} images); polling…`);
+    const job = await pollAnalysisJob(data.job_id, scene, t0);
+    const result = job.result || job;
+    state.sceneResults[scene.id] = result;
+    setStatus(`Scene ${scene.id}: ${result.stats.matched} matched, ${result.stats.added} added, ${result.stats.unmatched} unmatched.`);
     selectScene(state.selectedScene);
     await refreshFromServer();
+    if (scene.stems.includes(state.stem)) await loadImage(state.index);
   } catch (e) {
     setStatus("Error: " + e.message);
+    console.error(`[analyze] scene ${scene.id} failed:`, e);
   } finally {
+    state.analysisRunning = false;
+    analyzeBtn.disabled = false;
     clearLoading();
+    hideSceneProgress();
   }
 }
 
 async function propagateScene() {
   const scene = state.scenes[state.selectedScene];
   if (!scene) return;
+  const t0 = performance.now();
+  console.log(`[propagate] scene ${scene.id} started (reference ${scene.reference})`);
   setStatus(`Propagating scene ${scene.id}…`);
   try {
     const refRes = await fetchJSON(`/api/images/${scene.reference}/labels`);
@@ -674,6 +798,7 @@ async function propagateScene() {
     }
     if (Object.keys(reference_denoms).length === 0) {
       setStatus("No denominations set on the reference image yet.");
+      console.warn(`[propagate] scene ${scene.id}: no denominations on reference ${scene.reference}.`);
       return;
     }
     const res = await fetch(`/api/scenes/${scene.id}/propagate`, {
@@ -682,12 +807,20 @@ async function propagateScene() {
       body: JSON.stringify({ reference_stem: scene.reference, reference_denoms }),
     });
     if (!res.ok) throw new Error(`propagate failed: ${res.status}`);
-    setStatus(`Propagated ${Object.keys(reference_denoms).length} denomination(s) across scene ${scene.id}.`);
+    const data = await res.json();
+    const dt = (performance.now() - t0) / 1000;
+    const nDenoms = Object.keys(reference_denoms).length;
+    const nUpdated = Object.values(data.stem_objects).reduce(
+      (acc, objs) => acc + objs.filter((o) => o.denom != null).length, 0
+    );
+    console.log(`[propagate] scene ${scene.id} finished in ${dt.toFixed(1)}s — ${nDenoms} denomination(s) from reference, ${nUpdated} coin(s) now labeled.`);
+    setStatus(`Propagated ${nDenoms} denomination(s) across scene ${scene.id} (${nUpdated} coins labeled).`);
     await refreshFromServer();
     // Refresh the current view if it belongs to this scene.
     if (scene.stems.includes(state.stem)) await loadImage(state.index);
   } catch (e) {
     setStatus("Error: " + e.message);
+    console.error(`[propagate] scene ${scene.id} failed:`, e);
   }
 }
 
@@ -746,6 +879,7 @@ document.getElementById("btn-delete").addEventListener("click", () => {
 
 document.getElementById("btn-refresh-scenes").addEventListener("click", () => loadScenes().catch((e) => setStatus("Error: " + e.message)));
 document.getElementById("btn-set-reference").addEventListener("click", () => setReference().catch((e) => setStatus("Error: " + e.message)));
+document.getElementById("btn-toggle-scene").addEventListener("click", () => toggleSceneMembership().catch((e) => setStatus("Error: " + e.message)));
 document.getElementById("btn-analyze-scene").addEventListener("click", () => analyzeScene());
 document.getElementById("btn-propagate-scene").addEventListener("click", () => propagateScene());
 document.getElementById("btn-split-scene").addEventListener("click", splitScene);

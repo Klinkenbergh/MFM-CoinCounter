@@ -18,6 +18,7 @@ detection/color code) so they can be driven from the CLI, the webapp, or tests.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -379,24 +380,25 @@ def analyze_scene(
     color: ColorConfig,
     config_hash: str,
     reference_labels: dict[str, dict] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> SceneResult:
     """Detect + correspond all images in a scene and improve detection.
 
     ``reference_labels`` maps a reference coin index to a working-label dict
     (used to seed reference denominations when the reference was already
-    labeled). Returns a :class:`SceneResult`.
+    labeled). ``on_progress`` (if given) is called as
+    ``on_progress(done, total, stem)`` after each image is processed, so a
+    caller can report live progress. Returns a :class:`SceneResult`.
     """
     if reference not in stems:
         raise ValueError(f"reference '{reference}' not in scene stems {stems}")
 
-    # Detect every stem.
-    stem_data: dict[str, tuple[Path, np.ndarray, list[Detection]]] = {}
-    for stem in stems:
-        stem_data[stem] = _detect_stem(stem, image_dir, detection, color)
+    total = len(stems)
+
+    # Detect the reference first so it is available for matching every other view.
+    ref_path, ref_rgb, ref_dets = _detect_stem(reference, image_dir, detection, color)
 
     # Build the reference coin list.
-    ref_rgb = stem_data[reference][1]
-    ref_dets = stem_data[reference][2]
     reference_coins: list[dict] = []
     if reference_labels:
         for idx, rc in enumerate(reference_labels):
@@ -415,18 +417,23 @@ def analyze_scene(
                 {"cx": det.cx, "cy": det.cy, "r": det.r, "denom": det.denom, "group": det.group}
             )
 
-    views: dict[str, list[CoinView]] = {reference: []}
-    for rc in reference_coins:
-        views[reference].append(CoinView(rc["cx"], rc["cy"], rc["r"], "reference", None, 1.0))
+    views: dict[str, list[CoinView]] = {
+        reference: [CoinView(rc["cx"], rc["cy"], rc["r"], "reference", None, 1.0) for rc in reference_coins]
+    }
 
     stats = {"matched": 0, "added": 0, "unmatched": 0}
     low_inlier: list[str] = []
 
     ref_gray, ref_scale = _gray_small(ref_rgb)
+
+    if on_progress:
+        on_progress(1, total, reference)
+
+    done = 1
     for stem in stems:
         if stem == reference:
             continue
-        path, rgb, dets = stem_data[stem]
+        path, rgb, dets = _detect_stem(stem, image_dir, detection, color)
         tgt_gray, tgt_scale = _gray_small(rgb)
         H, inliers = _homography(ref_gray, tgt_gray)
         if H is None:
@@ -434,14 +441,17 @@ def analyze_scene(
             views[stem] = [CoinView(d.cx, d.cy, d.r, "detected", None, d.confidence) for d in dets]
             low_inlier.append(stem)
             stats["unmatched"] += len(dets)
-            continue
-        v, matched, added = _match_view(reference_coins, dets, rgb, ref_rgb, H, ref_scale, tgt_scale)
-        views[stem] = v
-        stats["matched"] += matched
-        stats["added"] += added
-        stats["unmatched"] += sum(1 for x in v if x.source == "unmatched")
-        if inliers < 2 * MIN_GOOD_MATCHES:
-            low_inlier.append(stem)
+        else:
+            v, matched, added = _match_view(reference_coins, dets, rgb, ref_rgb, H, ref_scale, tgt_scale)
+            views[stem] = v
+            stats["matched"] += matched
+            stats["added"] += added
+            stats["unmatched"] += sum(1 for x in v if x.source == "unmatched")
+            if inliers < 2 * MIN_GOOD_MATCHES:
+                low_inlier.append(stem)
+        done += 1
+        if on_progress:
+            on_progress(done, total, stem)
 
     return SceneResult(
         scene_id=scene_id,
@@ -506,4 +516,39 @@ def propagate(
                 obj["group"] = GROUP_OF_DENOM[obj["denom"]]
             objs.append(obj)
         out[stem] = objs
+    return out
+
+
+def propagate_denoms(
+    labels_by_stem: dict[str, list[Detection]],
+    reference_denoms: dict[int, int],
+) -> dict[str, list[Detection]]:
+    """Fill reference denominations into already-placed coins (non-destructive).
+
+    Unlike :func:`propagate`, this **preserves** the current per-stem coins
+    (positions, radii, manual additions/deletions) and only updates the
+    ``denom``/``group`` of coins whose ``id`` matches a reference denomination.
+
+    Use this after the user has verified / corrected the circles in the other
+    images so propagation never resets their edits — it only copies the
+    reference's denominations onto the matching coin instances.
+    """
+    out: dict[str, list[Detection]] = {}
+    for stem, dets in labels_by_stem.items():
+        new_dets: list[Detection] = []
+        for d in dets:
+            if d.id is not None and d.id in reference_denoms:
+                denom = reference_denoms[d.id]
+                d = Detection(
+                    cx=d.cx,
+                    cy=d.cy,
+                    r=d.r,
+                    confidence=d.confidence,
+                    group=GROUP_OF_DENOM[denom],
+                    denom=denom,
+                    id=d.id,
+                    source=d.source,
+                )
+            new_dets.append(d)
+        out[stem] = new_dets
     return out

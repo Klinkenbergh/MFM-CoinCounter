@@ -84,11 +84,23 @@ html, body {
 
 .image-item:hover { background: var(--panel-2); }
 .image-item.active { background: var(--accent); color: #fff; }
+.image-item.in-scene { background: rgba(91, 155, 213, 0.16); box-shadow: inset 3px 0 0 var(--bimetallic); }
+.image-item.in-scene.active { background: var(--accent); }
 
 .image-item .name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.scene-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: var(--bimetallic);
+  color: #fff;
+  flex-shrink: 0;
+  font-weight: 600;
 }
 
 .badge {
@@ -304,6 +316,51 @@ button.active {
 }
 
 #scene-actions button { flex: 1; font-size: 12px; padding: 5px 6px; }
+
+#scene-membership {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+#scene-member-label {
+  flex: 1;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#btn-toggle-scene { font-size: 12px; padding: 5px 6px; }
+
+#scene-progress { margin-bottom: 6px; }
+
+#scene-progress-text {
+  font-size: 11px;
+  color: var(--accent);
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#scene-progress-wrap {
+  height: 6px;
+  background: var(--panel-2);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+#scene-progress-bar {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.hidden { display: none; }
 
 #scene-ref-row {
   display: flex;

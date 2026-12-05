@@ -18,6 +18,10 @@ from __future__ import annotations
 
 import io
 import json
+import threading
+import time
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -28,7 +32,13 @@ from pydantic import BaseModel
 
 from app.core.cache import DetectionCache, SceneCache, config_hash
 from app.core.color import ColorConfig, classify_group
-from app.core.correspondence import SceneResult, analyze_scene, propagate, suggest_scenes
+from app.core.correspondence import (
+    SceneResult,
+    analyze_scene,
+    propagate,
+    propagate_denoms,
+    suggest_scenes,
+)
 from app.core.detection import DetectionConfig, crop_circle, detect_coins
 from app.core.evaluate import load_rgb
 from app.core.labels import (
@@ -121,6 +131,32 @@ def _find_scene(scene_id: str) -> dict:
         if str(s["id"]) == str(scene_id):
             return s
     raise HTTPException(status_code=404, detail=f"no scene '{scene_id}'")
+
+
+# --- Scene-analysis job registry ------------------------------------------
+#
+# Scene analysis is slow (feature extraction + matching on every image), so we
+# run it on a background thread and expose a polling endpoint so the frontend
+# can show live progress (e.g. "analyzed 5/12 images").
+
+
+@dataclass
+class AnalysisJob:
+    job_id: str
+    scene_id: str
+    total: int
+    status: str = "pending"  # pending | running | done | error
+    done: int = 0
+    current_stem: str = ""
+    started: float = 0.0
+    finished: float | None = None
+    stats: dict | None = None
+    result: dict | None = None
+    error: str | None = None
+
+
+_analysis_jobs: dict[str, AnalysisJob] = {}
+_jobs_lock = threading.Lock()
 
 
 # --- Static ---------------------------------------------------------------
@@ -351,6 +387,12 @@ def save_scenes(payload: SceneIn) -> JSONResponse:
 
 @app.post("/api/scenes/{scene_id}/analyze")
 def analyze_scene_endpoint(scene_id: str) -> JSONResponse:
+    """Start a background scene-analysis job; returns ``{job_id, total}``.
+
+    The caller polls ``GET /api/jobs/{job_id}`` for live progress. The job
+    detects + corresponds every image, writes the baseline per-stem objects
+    (with ids) to the working labels, and caches the result.
+    """
     scene = _find_scene(scene_id)
     detection, color = _load_configs()
     cfg_hash = config_hash(detection, color)
@@ -363,43 +405,106 @@ def analyze_scene_endpoint(scene_id: str) -> JSONResponse:
         if dets:
             reference_labels = [d.to_dict() for d in dets]
 
-    result = analyze_scene(
-        scene_id,
-        scene["stems"],
-        scene["reference"],
-        RAW_IMAGES,
-        detection,
-        color,
-        cfg_hash,
-        reference_labels=reference_labels,
+    job = AnalysisJob(
+        job_id=f"job-{uuid.uuid4().hex[:10]}",
+        scene_id=scene_id,
+        total=len(scene["stems"]),
+        started=time.time(),
     )
+    with _jobs_lock:
+        _analysis_jobs[job.job_id] = job
 
-    # Write the baseline per-stem objects (with ids) to the working labels so the
-    # ids survive a refresh; preserve each image's `done` flag.
-    ref_denoms = {
-        idx: rc["denom"] for idx, rc in enumerate(result.reference_coins) if rc.get("denom") is not None
-    }
-    objs_by_stem = propagate(result, ref_denoms)
-    for stem, objs in objs_by_stem.items():
-        _, done = read_working_state(WORKING_LABELS / f"{stem}.json")
-        write_working_state(WORKING_LABELS / f"{stem}.json", [Detection.from_dict(o) for o in objs], done)
+    def on_progress(done: int, total: int, stem: str) -> None:
+        job.done = done
+        job.current_stem = stem
+        job.status = "running"
 
-    SceneCache(CACHE_DIR).put(scene_id, result.to_dict())
-    return JSONResponse(result.to_dict())
+    def run() -> None:
+        job.status = "running"
+        try:
+            result = analyze_scene(
+                scene_id,
+                scene["stems"],
+                scene["reference"],
+                RAW_IMAGES,
+                detection,
+                color,
+                cfg_hash,
+                reference_labels=reference_labels,
+                on_progress=on_progress,
+            )
+            # Write the baseline per-stem objects (with ids) so the ids survive a
+            # refresh; preserve each image's `done` flag.
+            ref_denoms = {
+                idx: rc["denom"] for idx, rc in enumerate(result.reference_coins) if rc.get("denom") is not None
+            }
+            objs_by_stem = propagate(result, ref_denoms)
+            for stem, objs in objs_by_stem.items():
+                _, done = read_working_state(WORKING_LABELS / f"{stem}.json")
+                write_working_state(WORKING_LABELS / f"{stem}.json", [Detection.from_dict(o) for o in objs], done)
+
+            SceneCache(CACHE_DIR).put(scene_id, result.to_dict())
+            job.result = result.to_dict()
+            job.stats = result.stats
+            job.status = "done"
+            job.finished = time.time()
+            print(
+                f"[analyze] scene {scene_id} done in {job.finished - job.started:.1f}s "
+                f"({job.stats})"
+            )
+        except Exception as exc:  # noqa: BLE001
+            job.status = "error"
+            job.error = str(exc)
+            job.finished = time.time()
+            print(f"[analyze] scene {scene_id} failed: {exc}")
+
+    threading.Thread(target=run, daemon=True).start()
+    return JSONResponse({"job_id": job.job_id, "scene_id": scene_id, "total": job.total})
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str) -> JSONResponse:
+    with _jobs_lock:
+        job = _analysis_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no job '{job_id}'")
+    return JSONResponse(
+        {
+            "job_id": job.job_id,
+            "scene_id": job.scene_id,
+            "status": job.status,
+            "total": job.total,
+            "done": job.done,
+            "current_stem": job.current_stem,
+            "stats": job.stats,
+            "error": job.error,
+            "result": job.result,
+        }
+    )
 
 
 @app.post("/api/scenes/{scene_id}/propagate")
 def propagate_endpoint(scene_id: str, payload: PropagateIn) -> JSONResponse:
+    """Copy reference denominations onto the scene's matched coins.
+
+    Operates on each image's **current** working labels (the circles the user
+    has already verified/corrected) and only updates the ``denom``/``group`` of
+    coins whose ``id`` matches a reference denomination. Manual edits (moved,
+    added, deleted circles) are preserved.
+    """
     scene = _find_scene(scene_id)
-    cached = SceneCache(CACHE_DIR).get(scene_id)
-    if cached is None:
-        raise HTTPException(status_code=400, detail="scene not analyzed yet; run analyze first")
-    result = SceneResult.from_dict(cached)
-    objs_by_stem = propagate(result, payload.reference_denoms)
-    for stem, objs in objs_by_stem.items():
+    labels_by_stem: dict[str, list[Detection]] = {}
+    for stem in scene["stems"]:
+        dets, _ = read_working_state(WORKING_LABELS / f"{stem}.json")
+        labels_by_stem[stem] = dets
+
+    updated = propagate_denoms(labels_by_stem, payload.reference_denoms)
+    for stem, dets in updated.items():
         _, done = read_working_state(WORKING_LABELS / f"{stem}.json")
-        write_working_state(WORKING_LABELS / f"{stem}.json", [Detection.from_dict(o) for o in objs], done)
-    return JSONResponse({"scene_id": scene_id, "stem_objects": objs_by_stem})
+        write_working_state(WORKING_LABELS / f"{stem}.json", dets, done)
+    return JSONResponse(
+        {"scene_id": scene_id, "stem_objects": {stem: [d.to_dict() for d in dets] for stem, dets in updated.items()}}
+    )
 
 
 # Serve static assets (app.js, style.css) from app/static.

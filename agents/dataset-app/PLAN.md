@@ -578,10 +578,15 @@ color_cfg)`):**
    summary of matched/added/unmatched counts and per-image homography quality
    (inlier ratio) so the user can trust (or re-run) the match.
 
-**Denomination propagation (`propagate_scene`):** when the user assigns a
+**Denomination propagation (`propagate_denoms`):** when the user assigns a
 denomination to reference coin `id=i`, set `denom` (and `group`) on **every**
 detection in the scene with `id==i`. The other images therefore inherit
 denominations with zero extra labeling; the user only verifies circles + ids.
+Propagation is **non-destructive**: it reads each image's *current* working
+labels (the circles the user has already verified/corrected) and only fills in
+the denomination/group of coins whose `id` matches a reference denomination.
+Moved, added, or deleted circles are left exactly as the user placed them —
+propagation never resets manual edits.
 
 **Caching:** per-scene analysis results are cached under `data/cache/scenes/<id>.json`
 (keyed by image mtimes + config hash), so re-opening a scene is instant.
@@ -603,10 +608,17 @@ homography and projections are exact under downscaling (scale cancels).
 
 - `GET  /api/scenes` → `{ suggested: [...], confirmed: [...] }`.
 - `POST /api/scenes` → persist confirmed grouping (and per-scene reference).
-- `POST /api/scenes/{id}/analyze` → run `analyze_scene`, cache, return per-stem
-  objects (with ids) + match stats.
-- `POST /api/scenes/{id}/propagate` → propagate reference denominations to the
-  scene's matched coins.
+- `POST /api/scenes/{id}/analyze` → **start** a background analysis job; returns
+  `{ job_id, scene_id, total }` immediately. The job detects + corresponds every
+  image, writes the baseline per-stem objects (with ids) to the working labels,
+  and caches the result.
+- `GET  /api/jobs/{job_id}` → poll a running analysis job:
+  `{ status, done, total, current_stem, stats, result, error }` so the UI can
+  show live progress ("analyzed 5/12 images").
+- `POST /api/scenes/{id}/propagate` → copy reference denominations onto the
+  scene's matched coins. Operates on each image's **current** working labels and
+  only updates coins whose `id` matches a reference denomination, so manual
+  edits (moved/added/deleted circles) are preserved.
 - `POST /api/images/{stem}/done` → mark an image done.
 - `POST /api/images/{stem}/labels` → now accepts `{done, objects}` (auto-save).
 - `/api/images/{stem}/detections` → served from the on-disk detection cache.
@@ -614,16 +626,24 @@ homography and projections are exact under downscaling (scale cancels).
 ### 11.6 Frontend workflow (v2)
 
 1. **Scene list** (new panel): shows suggested scenes with image counts; the user
-   confirms, merges/splits, and picks the **reference** image for each.
-2. **Analyze scene** button → POST analyze; shows per-image match stats
-   (matched/added/unmatched) and warns if a homography had few inliers.
+   confirms, merges/splits, and picks the **reference** image for each. Selecting
+   a scene highlights its images in the image list (blue tint + `S<id>` badge),
+   and an **"Add to scene" / "Remove from scene"** toggle lets the user move the
+   current image into/out of the selected scene.
+2. **Analyze scene** button → starts a background analysis job; the panel shows a
+   live progress bar ("Analyzing scene X: 5/12 images (…stem…)"), and the browser
+   console logs when analysis starts and finishes (duration + matched/added/
+   unmatched counts).
 3. **Reference labeling:** open the reference image, assign denominations via the
    palette; each coin shows its id. Auto-save persists it.
 4. **Verify other images:** step through each scene image; circles already carry
    the inherited denomination + id. The user checks circles and that ids are
    correct; if a match is wrong they re-assign the id (or mark it unmatched /
-   re-detect). Auto-save persists corrections.
-5. **Mark done** per image (or per scene) when verified; export only includes done
+   re-detect). Auto-save persists corrections. Unclassified circles (no group
+   yet) are drawn **dashed and bright** so they stand out for review.
+5. **Propagate** → copies the reference's denominations onto the matched coins of
+   the other images *without* touching the user's manual circle edits.
+6. **Mark done** per image (or per scene) when verified; export only includes done
    images.
 
 ### 11.7 Milestones (v2)
@@ -658,3 +678,42 @@ homography and projections are exact under downscaling (scale cancels).
   image must invalidate the cache (config hash + image mtime).
 - **Large scene state:** auto-save writes on every edit; debounce must avoid
   spamming the server and must flush on navigation/unload.
+
+### 11.9 Follow-up refinements (v2.1)
+
+**Scene membership in the image list.** Selecting a scene now highlights its
+images in the image list (blue tint + `S<id>` badge) so the user sees at a glance
+which shots belong to the selected scene. A **"Add to scene" / "Remove from
+scene"** toggle in the scene panel moves the currently-open image into or out of
+the selected scene; removing the reference reassigns the reference to the first
+remaining stem, and a scene cannot be shrunk below one image.
+
+**Console logging.** `[analyze]` and `[propagate]` now log to the browser console
+when they start and when they finish, including the duration (seconds) and quick
+stats (matched / added / unmatched for analyze; denomination count and total
+labeled coins for propagate). This gives a quick, at-a-glance record of what the
+tool did without relying on the status line.
+
+**Background analysis + job queue.** Because `analyze_scene` is slow (100–200 s
+for a large scene), `POST /api/scenes/{id}/analyze` no longer blocks the request:
+it spawns a **daemon thread**, returns `{ job_id, scene_id, total }` immediately,
+and the frontend polls `GET /api/jobs/{job_id}` every ~500 ms. The scene panel
+shows a live progress bar ("Analyzing scene X: 5/12 images (…stem…)"). The
+registry is in-memory (module-level dict + lock) and per-server-process; jobs are
+not persisted across restarts.
+
+**Grey-circle visibility.** Unclassified circles (`group === null`, i.e. not yet
+assigned a denomination/group) are now drawn **dashed** with a **brighter
+light-grey** and a slightly thicker stroke, so they clearly stand out from the
+classified (solid, colored) circles and are easy to spot for review.
+
+**Non-destructive propagate fix.** Previously `propagate` rebuilt every scene
+image from the cached analysis result, which **reset** any manual edits the user
+had made (moved/added/deleted circles) — exactly what the user hit after labeling
+the reference, marking it done, editing other images, then pressing Propagate.
+The new `propagate_denoms` operates on each image's **current working labels**:
+it reads the circles the user has already verified/corrected and only fills in
+`denom`/`group` for coins whose `id` matches a reference denomination. Positions,
+radii, and manual additions/deletions are preserved. Propagation no longer
+requires the scene to have been analyzed first (if no coin carries an `id` that
+matches a reference denomination, it is a no-op).

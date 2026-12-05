@@ -30,9 +30,17 @@
           <button id="btn-analyze-scene" title="Run correspondence on the selected scene">Analyze</button>
           <button id="btn-propagate-scene" title="Propagate reference denominations to the scene">Propagate</button>
         </div>
+        <div id="scene-membership">
+          <span id="scene-member-label">No scene selected</span>
+          <button id="btn-toggle-scene" title="Add/remove the current image from the selected scene" disabled>Add to scene</button>
+        </div>
         <div id="scene-edit">
           <button id="btn-split-scene" title="Split the scene at the current image">Split</button>
           <button id="btn-merge-scene" title="Merge the selected scene with the next">Merge</button>
+        </div>
+        <div id="scene-progress" class="hidden">
+          <div id="scene-progress-text">Analyzing…</div>
+          <div id="scene-progress-wrap"><div id="scene-progress-bar"></div></div>
         </div>
         <div id="scene-stats">No scene selected</div>
       </div>

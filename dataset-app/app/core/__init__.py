@@ -11,6 +11,7 @@ from app.core.correspondence import (
     analyze_scene,
     parse_stem_timestamp,
     propagate,
+    propagate_denoms,
     suggest_scenes,
 )
 from app.core.detection import DetectionConfig, crop_circle, detect_coins
@@ -64,6 +65,7 @@ __all__ = [
     "parse_stem_timestamp",
     "parse_yolo_line",
     "propagate",
+    "propagate_denoms",
     "read_working_labels",
     "read_working_state",
     "read_yolo_labels",
