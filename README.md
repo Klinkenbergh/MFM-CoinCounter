@@ -36,7 +36,7 @@ YoloV5 OBB; the dir should contain `test`, `train` and `valid` subdirs). It is a
 *different* dataset you can evaluate on for a domain-gap check.
 
 **DINOv3 weights** — all three backbone sizes use the HuggingFace safetensors
-release (https://huggingface.co/Shio-Koube/Dinov3-reupload/tree/main):
+release:
 
 | Backbone name   | timm model                | embed dim | weights path |
 |-----------------|---------------------------|-----------|--------------|
@@ -45,7 +45,9 @@ release (https://huggingface.co/Shio-Koube/Dinov3-reupload/tree/main):
 | `dinov3-vitl16` | `vit_large_patch16_dinov3`| 1024      | `models/dinov3_src/dinov3-vitl16-pretrain-lvd1689m/model.safetensors` |
 
 The legacy Meta checkpoint `models/dinov3_src/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth`
-is still supported (the default for the base model) for backward compatibility.
+is still supported (the default for the base model) for backward compatibility, taken from
+https://huggingface.co/Shio-Koube/Dinov3-reupload/tree/main (does not require access request
+unlike the official facebook repo).
 
 Install the Python environment with **uv**:
 
@@ -108,7 +110,7 @@ uv run coin_cntr dino-seg train \
   --split train
 
 # --- Utilities ----------------------------------------------------------------
-# Cut a multi-coin YOLO dataset into single-coin crops
+# Cut a multi-coin YOLO dataset into single-coin crops, deprecated
 uv run coin_cntr crop --dataset datasets/euro-coins-dataset --out single_coin
 
 # List all models/subcommands
@@ -206,6 +208,36 @@ uv run coin_cntr dino-single train \
   --dataset datasets/euro-coins-dataset,datasets/custom-coin-ds --epochs 10
 ```
 
+## WebUI usage
+
+Please note this app is WIP and not all features are fully functional. It works,
+but could be better. The idea is to take multiple photos from the same scene
+of coins, but of different angles. The webui will automatically group these
+images into scenes based off timestamps (max time diff might need to be changed).
+
+You can label each image individually. When opening it the first time, a 
+pre-classification is run to detect and roughly label the coins (this might
+need fine-tuning, it was tested/hardcoded for a small dataset and might not
+work well for images with different lighting). You can correct the labels
+and mark the image as done once you are finished.
+
+For the scenes, you should pick a high-quality image as your reference and label
+it manually. Select the scene, select the image in the dropdown and press the
+"ref" button next to it to mark this as the reference. Click analyze to run
+all images to a correspondence-analysis and the coin-detector. It will try
+to match the coins on the reference image with all other images in the label
+by finding a matching transformation.
+
+This won't work for all images, so go through them and mark correct ones as done.
+The other images, delete the invalid markings and mark the missing coins - you do
+not need to label them. Just draw a circle around them. Once done for all images,
+press the re-match button. It will re-match the coins for all unfinished images
+with the reference and propagate the labels. Verify them again and mark as done.
+
+To save the dataset, hit export. It will be written into the dataset directory.
+Also note, watch the web console for the "re-match", if the number of coins labels
+does not match, there will be an error message.
+
 ---
 
 # Running the classifier on a phone (flutter-app)
@@ -273,21 +305,6 @@ Three notebooks are available:
 By default the results notebooks **load** the saved checkpoint (`MODE = "load"`
 at the top) and its recorded history, skipping the slow re-training; set
 `MODE = "train"` to train in-memory instead.
-
----
-
-# GPU sandbox (optional)
-
-For larger trainings, there's an SSH sandbox with an RTX 3060 Ti. A single setup
-script does the boilerplate (SSH config, connection check, GPU check, deps,
-rsync):
-
-```shell
-scripts/gpu-sandbox-setup.sh
-```
-
-See `agents/gpu-sandbox-short.md` for the quick start and the manual smoke test.
-The sandbox is only reachable from the local network.
 
 ---
 
