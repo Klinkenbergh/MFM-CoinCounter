@@ -1,8 +1,22 @@
 # Datasets
 
-Datasets live under `datasets/` (git-ignored). Each dataset kind has its own
-file under `src/coin_cntr/data/` and is registered by name in
-`src/coin_cntr/data/__init__.py`. There are three registered kinds:
+Datasets live under `datasets/` (git-ignored). The training pipeline reads them
+through a single code path:
+
+* **`data/reader.py`** — `read_image_records` normalizes any supported on-disk
+  format into a list of `ImageRecord`s.
+* **`data/unified.py`** — `UnifiedCoinDataset` consumes those records and yields
+  samples for either task (classification or segmentation). It accepts **one or
+  more** dataset roots (any mix of formats), assigns each image a split, and
+  applies optional augmentation / synthetic images.
+* **`data/annotations.py`** — the shared in-memory data model (`ImageRecord`,
+  `CoinAnnotation`, `DatasetInfo`) plus the canonical `CLASS_NAMES` /
+  `DENOM_TO_INDEX`.
+
+The legacy per-format datasets (`single-coin`, `euro-coin-detection`,
+`euro-coin-segmentation`, `euro-coin-raw-segmentation`) are kept as thin
+wrappers over `UnifiedCoinDataset`, so there is one code path. They are
+registered by name in `src/coin_cntr/data/__init__.py`:
 
 * **single-coin** (`data/single_coin.py`) — single-coin crops (`images/` +
   `labels/`, one coin per image). This is what the `dino-single` classifier is
@@ -18,9 +32,14 @@ file under `src/coin_cntr/data/` and is registered by name in
 * **euro-coin-raw-segmentation** (`data/raw_multi_coin.py`) — like
   `euro-coin-segmentation`, but reads a **raw multi-coin dataset** (plain YOLO
   boxes in `images/` + `labels/`, **no** `train/`/`valid/`/`test/` split folders)
-  such as the original `euro-coins-dataset`. `dino-seg` trains and evaluates on
-  this dataset by default, using the same deterministic image-level split as
-  `single-coin` (see [Deterministic split](#deterministic-split)).
+  such as the original `euro-coins-dataset`.
+
+The **unified** datasets (the CLI defaults) are:
+* **unified-single** (`data/unified.py`, `UnifiedSingleCoinDataset`) —
+  classification, one crop per coin, with augmentation / synthetic support.
+* **unified-segmentation** (`data/unified.py`, `UnifiedSegmentationDataset`) —
+  segmentation, full image + per-patch label map, with augmentation / synthetic
+  support.
 
 `data/crop.py` cuts a raw multi-coin YOLO dataset into single-coin crops.
 
@@ -69,7 +88,7 @@ denominations. Distribution per class:
 |-------|---|---|---|---|---|---|---|---|
 | Count | 41 | 51 | 56 | 32 | 50 | 27 | 51 | 28 |
 
-> **Class names:** `CLASS_NAMES` (defined in `data/single_coin.py`, re-exported
+> **Class names:** `CLASS_NAMES` (defined in `data/annotations.py`, re-exported
 > from `coin_cntr.data`) maps class index → denomination in cents:
 > `["1", "2", "5", "10", "20", "50", "100", "200"]`, i.e. `0=1c, 1=2c, 2=5c,
 > 3=10c, 4=20c, 5=50c, 6=100c (1€), 7=200c (2€)`. `DENOM_TO_INDEX` is the inverse
@@ -196,11 +215,83 @@ uv run coin_cntr dino-seg eval \
   --test
 ```
 
+## Unified pipeline, augmentation and synthetic images
+
+The **unified** datasets (`unified-single`, `unified-segmentation`) are what the
+CLI builds by default. They read one or more dataset roots (any mix of the three
+formats), normalize them via `read_image_records`, assign a deterministic
+image-level split, and apply optional augmentation / synthetic images.
+
+### Combining datasets
+
+Pass several dataset roots to combine them into one training set. Coins from the
+same source image always stay in the same split, even across datasets (the split
+is derived from the image stems).
+
+```bash
+# Combine the two downloaded datasets into one single-coin training set
+uv run coin_cntr dino-single train \
+  --dataset datasets/euro-coins-dataset,datasets/custom-coin-ds \
+  --dataset datasets/euro-coin-detection-tfngl
+```
+
+`--dataset` is repeatable and/or comma-separated. It may also be a directory
+list in the config.
+
+### Augmentation
+
+Augmentation is **on by default** for the unified datasets and is controlled by
+`AugmentationConfig` (`data/augment.py`). It supports:
+
+* **90° rotation** (`rotation_prob`).
+* **color jitter** — brightness / contrast / saturation / hue (`color_prob`,
+  `brightness`, `contrast`, `saturation`, `hue`).
+* **context crop** (`context_crop`, `context_crop_prob`, `context_scale_range`)
+  — for single-coin classification, crop a region that contains the target coin
+  and **avoids the other coins** (instead of the tight bounding box).
+
+```bash
+# Turn augmentation off
+uv run coin_cntr dino-single train --no-aug
+
+# Tweak individual knobs
+uv run coin_cntr dino-single train \
+  --aug-rotation-prob 0.8 --aug-color-prob 0.6 \
+  --aug-context-scale-min 2.0 --aug-context-scale-max 4.0 \
+  --no-context-crop
+```
+
+### Synthetic images
+
+`SyntheticConfig` (`data/synthetic.py`) enables **on-the-fly** synthetic
+coin-on-table images: real coin crops are cut into circular templates and
+composited onto background (table) images from `datasets/backgrounds/`. Nothing
+is written to disk; the number of synthetic images is unbounded.
+
+```bash
+# Enable synthetic images (30% of samples replaced by synthetic ones)
+uv run coin_cntr dino-single train --synthetic --synthetic-prob 0.3
+
+# Multi-coin segmentation with synthetic full images (up to 6 coins each)
+uv run coin_cntr dino-seg train \
+  --synthetic --synthetic-prob 0.4 --synthetic-coins 6
+```
+
+See `AugmentationConfig` / `SyntheticConfig` for the full field list; every field
+can be set via a `--aug-*` / `--synthetic-*` CLI flag (see
+[`cli.md`](cli.md)).
+
 ## Adding a new dataset
 
-1. Create a new file `src/coin_cntr/data/<name>.py` with a `Dataset` subclass.
-2. Register it: `register_dataset("<name>")(MyDataset)` in `data/__init__.py`.
-3. Set its path via the CLI `--dataset` or the `TrainConfig.dataset` default in
+1. Add a `description.json` to the dataset directory describing its format (see
+   `data/annotations.py` `DatasetInfo` / `normalize_format`), or extend
+   `read_image_records` in `data/reader.py` with a new format branch.
+2. The dataset is then consumable through the unified pipeline — no new
+   `Dataset` subclass is needed in the common case.
+3. To expose a specific registered kind, subclass `UnifiedCoinDataset` (or add a
+   convenience wrapper) and register it:
+   `register_dataset("<name>")(MyDataset)` in `data/__init__.py`.
+4. Set its path via the CLI `--dataset` or the `TrainConfig.dataset` default in
    `src/coin_cntr/config.py`.
 
 Keep the `images/` + `labels/` YOLO convention where possible. For multi-coin

@@ -14,7 +14,9 @@ usually enough.
 ├── src/coin_cntr/            # The Python package (all train/eval code).
 ├── datasets/                 # Datasets (git-ignored).
 │   ├── euro-coins-dataset/   # Euro-coin dataset (images/ labels/ archive.zip).
-│   └── euro-coin-detection-tfngl/  # Roboflow OBB detection dataset (train/ valid/ test/).
+│   ├── euro-coin-detection-tfngl/  # Roboflow OBB detection dataset (train/ valid/ test/).
+│   ├── custom-coin-ds/       # Custom euro-coin dataset (raw-images/ labels/).
+│   └── backgrounds/          # Table-background images for synthetic data.
 ├── models/                   # Pretrained + trained weights (git-ignored).
 │   ├── dinov3_src/           # DINOv3 pretrained checkpoint.
 │   └── trained/<NAME>/       # Trained model checkpoints (written by the CLI).
@@ -45,11 +47,18 @@ src/coin_cntr/
 │   └── single_coin.py   # The `dino-single` model (one file per model).
 └── data/
     ├── __init__.py      # Dataset registry + `build_dataset`; re-exports transforms/crop.
-    ├── transforms.py    # ImageNet mean/std + `build_transforms`.
+    ├── annotations.py   # Shared data model (`ImageRecord`, `CoinAnnotation`) + `CLASS_NAMES`.
+    ├── reader.py        # `read_image_records` (normalize any format into records).
+    ├── unified.py       # `UnifiedCoinDataset` (one code path; classification + segmentation).
+    ├── augment.py       # `AugmentationConfig` (rotation / color / context crop).
+    ├── synthetic.py     # `SyntheticConfig` + `SyntheticGenerator` (on-the-fly synthetic images).
+    ├── transforms.py    # ImageNet mean/std + `build_transforms` + `SegmentationTransform`.
     ├── crop.py          # `crop_dataset` (cut multi-coin YOLO into single-coin crops).
     ├── split.py         # Deterministic image-level train/val/test split (`image_stems`, `partition_stems`).
-    ├── single_coin.py   # `SingleCoinDataset` (crops on the fly in memory) + `CLASS_NAMES`.
-    └── euro_coin_detection.py  # `EuroCoinDetectionDataset` (Roboflow OBB detection splits).
+    ├── single_coin.py   # `SingleCoinDataset` (delegates to `UnifiedCoinDataset`).
+    ├── raw_multi_coin.py  # `RawMultiCoinSegmentationDataset` (delegates to `UnifiedCoinDataset`).
+    ├── euro_coin_detection.py  # `EuroCoinDetectionDataset` (Roboflow OBB detection splits).
+    └── multi_coin.py    # `MultiCoinSegmentationDataset` (delegates to `UnifiedCoinDataset`).
 ```
 
 ### Module responsibilities
@@ -58,7 +67,7 @@ src/coin_cntr/
 |--------|----------------|
 | `cli.py` | Parses `coin_cntr <model> <action> [opts]` and the `crop` subcommand; builds configs/models, runs train/eval. |
 | `models/` | Model registry + one file per model; `build_model` constructs a model from a `ModelSpec`. |
-| `data/` | Dataset registry + one file per dataset; transforms; the `crop_dataset` utility. |
+| `data/` | Reader + unified dataset (one code path); the legacy per-format datasets delegate to it; transforms; crop; augmentation; synthetic images. |
 | `training.py` | Per-epoch train/validate loops and `fit`, which also writes checkpoints. |
 | `checkpoint.py` | Serializes/deserializes checkpoints; picks the default checkpoint to load. |
 | `config.py` | `TrainConfig` (hyper-params) + helpers for default dataset/weights/output paths. |
@@ -66,11 +75,13 @@ src/coin_cntr/
 
 ### Data flow (training)
 
-1. `cli.py` parses args → builds a `TrainConfig`.
+1. `cli.py` parses args → builds a `TrainConfig` (dataset roots, augmentation,
+   synthetic config).
 2. `build_model(model_name, config, device)` → backbone (from `backbones/`) wrapped
    in a `Backbone` adapter, plus a `CoinClassifier` head.
-3. `data.SingleCoinDataset` loads (or crops on demand) single-coin crops;
-   `_make_loaders` splits train/val.
+3. `data.read_image_records` normalizes the dataset root(s) → `ImageRecord`s;
+   `UnifiedCoinDataset` assigns the split and applies augmentation / synthetic
+   images; `_make_train_val_loaders` builds train/val DataLoaders.
 4. `training.fit` runs `train_one_epoch`/`validate` and writes a checkpoint per
    epoch (or `best.pt` with `--save-best`).
 

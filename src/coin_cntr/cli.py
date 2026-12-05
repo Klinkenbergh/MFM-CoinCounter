@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Dataset, random_split
+from torch.utils.data import DataLoader
 
 from coin_cntr.checkpoint import apply_checkpoint, latest_checkpoint, load_checkpoint
 from coin_cntr.config import (
@@ -30,6 +30,8 @@ from coin_cntr.config import (
     trained_dir,
 )
 from coin_cntr.data import (
+    AugmentationConfig,
+    SyntheticConfig,
     build_dataset,
     build_segmentation_transforms,
     build_transforms,
@@ -52,107 +54,184 @@ def _resolve_device(device: str) -> torch.device:
     return torch.device("cpu")
 
 
-def _default_dataset_name(model_name: str) -> str:
-    """Default dataset kind for a model: the raw dataset matching its task."""
-    task = get_model(model_name).task
-    return "euro-coin-raw-segmentation" if task == "segmentation" else "single-coin"
+def _dataset_kind(model_name: str, dataset_name: str | None) -> str:
+    """Pick the registered dataset kind to build.
 
-
-def _supports_deterministic_split(dataset_name: str) -> bool:
-    """True if the dataset computes a deterministic in-memory image-level split.
-
-    Raw datasets (``single-coin``, ``euro-coin-raw-segmentation``) accept
-    ``seed``/``test_split``/``val_split`` and derive the split from image stems.
-    Roboflow datasets select an existing ``train``/``valid``/``test`` folder
-    instead, so they are handled by :func:`_make_loaders`.
+    When ``dataset_name`` is given explicitly, honor it (the legacy per-format
+    datasets still work). Otherwise use the unified dataset matching the model's
+    task, so augmentation / synthetic / combined-dataset options all apply.
     """
-    factory = get_dataset(dataset_name)
-    return "seed" in inspect.signature(factory).parameters
+    if dataset_name is not None:
+        return dataset_name
+    task = get_model(model_name).task
+    return "unified-segmentation" if task == "segmentation" else "unified-single"
+
+
+def _parse_dataset_roots(value) -> list[Path] | None:
+    """Turn the ``--dataset`` value into a list of :class:`Path`.
+
+    Supports both repeated flags (``--dataset a --dataset b``) and a single
+    comma-separated value (``--dataset a,b``).
+    """
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        parts = []
+        for v in value:
+            parts.extend(p.strip() for p in str(v).split(",") if p.strip())
+    else:
+        parts = [p.strip() for p in str(value).split(",") if p.strip()]
+    return [Path(p) for p in parts]
+
+
+def _fmt_roots(dataset) -> str:
+    """Human-friendly rendering of a dataset root (or list of roots)."""
+    if isinstance(dataset, (list, tuple)):
+        return ", ".join(str(p) for p in dataset)
+    return str(dataset)
+
+
+def _has_aug_flags(args) -> bool:
+    """True if the user set any augmentation-related CLI flag."""
+    names = (
+        "aug_rotation_prob",
+        "aug_color_prob",
+        "aug_brightness",
+        "aug_contrast",
+        "aug_saturation",
+        "aug_hue",
+        "aug_context_scale_min",
+        "aug_context_scale_max",
+        "no_context_crop",
+    )
+    return any(getattr(args, n, None) is not None for n in names)
+
+
+def _build_augment_config(args, base: AugmentationConfig | None) -> AugmentationConfig | None:
+    """Build the :class:`AugmentationConfig` from CLI args (or ``None`` to disable).
+
+    Augmentation is on by default (the recommended setting); ``--no-aug`` turns it
+    off. Explicit flags override individual fields of ``base``.
+    """
+    if getattr(args, "no_aug", False):
+        return None
+    src = base if base is not None else AugmentationConfig()
+    if not _has_aug_flags(args) and base is None:
+        return src
+    overrides = {}
+    if args.aug_rotation_prob is not None:
+        overrides["rotation_prob"] = args.aug_rotation_prob
+    if args.aug_color_prob is not None:
+        overrides["color_prob"] = args.aug_color_prob
+    if args.aug_brightness is not None:
+        overrides["brightness"] = (1 - args.aug_brightness, 1 + args.aug_brightness)
+    if args.aug_contrast is not None:
+        overrides["contrast"] = (1 - args.aug_contrast, 1 + args.aug_contrast)
+    if args.aug_saturation is not None:
+        overrides["saturation"] = (1 - args.aug_saturation, 1 + args.aug_saturation)
+    if args.aug_hue is not None:
+        overrides["hue"] = (-args.aug_hue, args.aug_hue)
+    if args.aug_context_scale_min is not None or args.aug_context_scale_max is not None:
+        lo = args.aug_context_scale_min if args.aug_context_scale_min is not None else src.context_scale_range[0]
+        hi = args.aug_context_scale_max if args.aug_context_scale_max is not None else src.context_scale_range[1]
+        overrides["context_scale_range"] = (lo, hi)
+    if getattr(args, "no_context_crop", False):
+        overrides["context_crop"] = False
+    if not overrides:
+        return src
+    return src.with_overrides(**overrides)
+
+
+def _build_synthetic_config(args, base: SyntheticConfig | None) -> SyntheticConfig | None:
+    """Build the :class:`SyntheticConfig` from CLI args (or ``None`` to disable).
+
+    Synthetic images are opt-in via ``--synthetic``. If a resumed config had it
+    enabled, it is preserved unless ``--no-synthetic`` is given.
+    """
+    enabled = getattr(args, "synthetic", False)
+    disabled = getattr(args, "no_synthetic", False)
+    if disabled or (not enabled and (base is None or not base.enabled)):
+        return None
+    src = base if base is not None and base.enabled else SyntheticConfig(enabled=True)
+    overrides = {"enabled": True}
+    if args.synthetic_coins is not None:
+        overrides["num_coins_range"] = (1, args.synthetic_coins)
+    if args.synthetic_scale_min is not None or args.synthetic_scale_max is not None:
+        lo = args.synthetic_scale_min if args.synthetic_scale_min is not None else src.scale_range[0]
+        hi = args.synthetic_scale_max if args.synthetic_scale_max is not None else src.scale_range[1]
+        overrides["scale_range"] = (lo, hi)
+    if args.synthetic_backgrounds is not None:
+        overrides["backgrounds_dir"] = Path(args.synthetic_backgrounds)
+    data = {
+        "enabled": overrides.get("enabled", src.enabled),
+        "backgrounds_dir": overrides.get("backgrounds_dir", src.backgrounds_dir),
+        "num_coins_range": overrides.get("num_coins_range", src.num_coins_range),
+        "scale_range": overrides.get("scale_range", src.scale_range),
+        "template_roots": src.template_roots,
+        "max_templates_per_class": src.max_templates_per_class,
+    }
+    return SyntheticConfig(**data)
 
 
 def _build_dataset(
     dataset_name: str,
-    dataset_root: Path,
+    dataset_roots,
     transform,
-    limit: int | None,
+    config: TrainConfig,
     split: str | None,
     *,
-    seed: int = 0,
-    test_split: float = 0.2,
-    val_split: float = 0.2,
+    for_eval: bool = False,
 ):
-    """Build a registered dataset, passing only the kwargs its factory accepts."""
+    """Build a registered dataset, passing only the kwargs its factory accepts.
+
+    ``dataset_roots`` may be a single directory or a list. Augmentation and
+    synthetic images are only applied during training (``for_eval=False``).
+    """
     factory = get_dataset(dataset_name)
     kwargs = {
         "transform": transform,
-        "limit": limit,
-        "seed": seed,
-        "test_split": test_split,
-        "val_split": val_split,
+        "limit": config.limit,
+        "seed": config.seed,
+        "test_split": config.test_split,
+        "val_split": config.val_split,
     }
     if split is not None:
         kwargs["split"] = split
+    if not for_eval:
+        kwargs["augment"] = config.augment
+        kwargs["synthetic"] = config.synthetic
+        kwargs["synthetic_prob"] = config.synthetic_prob
     accepted = set(inspect.signature(factory).parameters)
     kwargs = {k: v for k, v in kwargs.items() if k in accepted}
-    return factory(dataset_root, **kwargs)
-
-
-def _make_loaders(dataset: Dataset, batch_size: int, val_split: float, seed: int):
-    """Split a dataset into train/val DataLoaders."""
-    val_size = int(len(dataset) * val_split)
-    train_size = len(dataset) - val_size
-    train_ds, val_ds = random_split(
-        dataset, [train_size, val_size], generator=torch.Generator().manual_seed(seed)
-    )
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
-    return train_loader, val_loader
+    return factory(dataset_roots, **kwargs)
 
 
 def _make_train_val_loaders(
     dataset_name: str,
-    dataset_root: Path,
+    dataset_roots,
     transform,
     config: TrainConfig,
-    split: str | None,
 ) -> tuple[DataLoader, DataLoader, int, int]:
-    """Build train/val DataLoaders.
+    """Build train/val DataLoaders from a (possibly combined) dataset.
 
-    Raw datasets (which compute a deterministic image-level split) are built
-    directly as ``split="train"`` and ``split="val"`` so that coins from the same
-    source image never cross the train/val boundary. Folder-based datasets are
-    built once and split with :func:`_make_loaders`.
+    Both splits are built separately so that images are split at the *image*
+    level (raw datasets) or use the predefined folders (Roboflow OBB) — coins
+    from the same source image never cross the train/val boundary.
 
     Returns ``(train_loader, val_loader, n_train, n_val)``.
     """
-    if _supports_deterministic_split(dataset_name):
-        train_ds = _build_dataset(
-            dataset_name, dataset_root, transform, config.limit, "train",
-            seed=config.seed, test_split=config.test_split, val_split=config.val_split,
-        )
-        val_ds = _build_dataset(
-            dataset_name, dataset_root, transform, config.limit, "val",
-            seed=config.seed, test_split=config.test_split, val_split=config.val_split,
-        )
-        if len(train_ds) + len(val_ds) == 0:
-            raise RuntimeError(f"No samples found in {dataset_root}")
-        train_loader = DataLoader(train_ds, batch_size=config.batch_size, shuffle=True, num_workers=0)
-        val_loader = DataLoader(val_ds, batch_size=config.batch_size, shuffle=False, num_workers=0)
-        return train_loader, val_loader, len(train_ds), len(val_ds)
-
-    dataset = _build_dataset(
-        dataset_name, dataset_root, transform, config.limit, split,
-        seed=config.seed, test_split=config.test_split, val_split=config.val_split,
-    )
-    if len(dataset) == 0:
-        raise RuntimeError(f"No samples found in {dataset_root}")
-    train_loader, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
-    return train_loader, val_loader, len(train_loader.dataset), len(val_loader.dataset)
+    train_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "train")
+    val_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "val")
+    if len(train_ds) + len(val_ds) == 0:
+        raise RuntimeError(f"No samples found in {dataset_roots}")
+    train_loader = DataLoader(train_ds, batch_size=config.batch_size, shuffle=True, num_workers=0)
+    val_loader = DataLoader(val_ds, batch_size=config.batch_size, shuffle=False, num_workers=0)
+    return train_loader, val_loader, len(train_ds), len(val_ds)
 
 
 def _make_eval_loader(
     dataset_name: str,
-    dataset_root: Path,
+    dataset_roots,
     transform,
     config: TrainConfig,
     split: str | None,
@@ -160,35 +239,18 @@ def _make_eval_loader(
 ) -> tuple[DataLoader, int]:
     """Build a DataLoader for evaluation.
 
-    For raw datasets, ``test`` selects the deterministic ``"test"`` split,
-    otherwise the ``"val"`` split. For folder-based datasets, ``--test``
-    evaluates the whole selected split; otherwise the dataset is split with
-    :func:`_make_loaders` and the validation subset is returned.
+    ``split`` (from ``--split``) takes precedence; otherwise ``test`` selects the
+    deterministic/``test`` split, or ``val``. Augmentation and synthetic images
+    are always disabled during evaluation.
 
     Returns ``(eval_loader, n_eval)``.
     """
-    if _supports_deterministic_split(dataset_name):
-        split_name = "test" if test else "val"
-        eval_ds = _build_dataset(
-            dataset_name, dataset_root, transform, config.limit, split_name,
-            seed=config.seed, test_split=config.test_split, val_split=config.val_split,
-        )
-        if len(eval_ds) == 0:
-            raise RuntimeError(f"No samples found in {dataset_root}")
-        loader = DataLoader(eval_ds, batch_size=config.batch_size, shuffle=False, num_workers=0)
-        return loader, len(eval_ds)
-
-    dataset = _build_dataset(
-        dataset_name, dataset_root, transform, config.limit, split,
-        seed=config.seed, test_split=config.test_split, val_split=config.val_split,
-    )
-    if len(dataset) == 0:
-        raise RuntimeError(f"No samples found in {dataset_root}")
-    if test:
-        loader = DataLoader(dataset, batch_size=config.batch_size, shuffle=False, num_workers=0)
-        return loader, len(dataset)
-    _, val_loader = _make_loaders(dataset, config.batch_size, config.val_split, config.seed)
-    return val_loader, len(val_loader.dataset)
+    split_name = split if split is not None else ("test" if test else "val")
+    eval_ds = _build_dataset(dataset_name, dataset_roots, transform, config, split_name, for_eval=True)
+    if len(eval_ds) == 0:
+        raise RuntimeError(f"No samples found in {dataset_roots}")
+    loader = DataLoader(eval_ds, batch_size=config.batch_size, shuffle=False, num_workers=0)
+    return loader, len(eval_ds)
 
 
 def _set_seed(seed: int) -> None:
@@ -222,8 +284,15 @@ def _default_out_dir(model_name: str, backbone: str | None) -> Path:
 
 
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--dataset", type=Path, default=None, help=f"Dataset root (default: {DEFAULT_DATASET}).")
-    parser.add_argument("--dataset-name", type=str, default=None, help="Dataset kind from the registry (default: single-coin).")
+    parser.add_argument(
+        "--dataset",
+        action="append",
+        type=str,
+        default=None,
+        help=f"Dataset root; repeatable or comma-separated to combine datasets "
+             f"(default: {DEFAULT_DATASET}).",
+    )
+    parser.add_argument("--dataset-name", type=str, default=None, help="Dataset kind from the registry (default: unified-single / unified-segmentation).")
     parser.add_argument("--split", type=str, default=None, help="Split to read for datasets with train/valid/test folders (e.g. test).")
     parser.add_argument("--backbone", type=str, default=None, help="Backbone variant (e.g. dinov3-vits16 / dinov3-vitb16 / dinov3-vitl16). Default: the model's default backbone.")
     parser.add_argument("--img-size", type=int, default=None, help="Input resolution (default: 224).")
@@ -233,6 +302,27 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--test-split", type=float, default=None, help="Test fraction held out from the raw dataset (default: 0.2).")
     parser.add_argument("--device", type=str, choices=_DEVICE_CHOICES, default="auto", help="Device (default: auto).")
     parser.add_argument("--out", type=Path, default=None, help=f"Checkpoint/output dir (default: {trained_dir('<model>')}).")
+
+    # -- data augmentation ---------------------------------------------------
+    parser.add_argument("--no-aug", action="store_true", help="Disable data augmentation.")
+    parser.add_argument("--no-context-crop", action="store_true", help="Use the tight bounding-box crop instead of a context crop (single-coin).")
+    parser.add_argument("--aug-rotation-prob", type=float, default=None, help="Probability of 90-degree rotation (default: 0.5).")
+    parser.add_argument("--aug-color-prob", type=float, default=None, help="Probability of color jitter (default: 0.5).")
+    parser.add_argument("--aug-brightness", type=float, default=None, help="Brightness jitter half-range (default: 0.2).")
+    parser.add_argument("--aug-contrast", type=float, default=None, help="Contrast jitter half-range (default: 0.2).")
+    parser.add_argument("--aug-saturation", type=float, default=None, help="Saturation jitter half-range (default: 0.2).")
+    parser.add_argument("--aug-hue", type=float, default=None, help="Hue jitter half-range (default: 0.05).")
+    parser.add_argument("--aug-context-scale-min", type=float, default=None, help="Context-crop side multiplier, min (default: 1.5).")
+    parser.add_argument("--aug-context-scale-max", type=float, default=None, help="Context-crop side multiplier, max (default: 3.0).")
+
+    # -- synthetic images ----------------------------------------------------
+    parser.add_argument("--synthetic", action="store_true", help="Enable on-the-fly synthetic coin-on-table images.")
+    parser.add_argument("--no-synthetic", action="store_true", help="Disable synthetic images (overrides a resumed config).")
+    parser.add_argument("--synthetic-prob", type=float, default=None, help="Fraction of samples replaced by synthetic ones (default: 0.3).")
+    parser.add_argument("--synthetic-coins", type=int, default=None, help="Max coins per synthetic multi-coin image (default: 4).")
+    parser.add_argument("--synthetic-scale-min", type=float, default=None, help="Synthetic coin side as fraction of background, min (default: 0.08).")
+    parser.add_argument("--synthetic-scale-max", type=float, default=None, help="Synthetic coin side as fraction of background, max (default: 0.20).")
+    parser.add_argument("--synthetic-backgrounds", type=Path, default=None, help="Background (table) image directory (default: datasets/backgrounds).")
 
 
 def _add_train_args(parser: argparse.ArgumentParser) -> None:
@@ -268,8 +358,22 @@ def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -
     if getattr(args, "backbone", None) is not None and getattr(args, "weights", None) is None:
         weights = default_weights_for_backbone(backbone)
 
+    # ``--dataset`` may be repeated / comma-separated; otherwise keep ``base``.
+    dataset = _parse_dataset_roots(getattr(args, "dataset", None)) or src.dataset
+
+    # When synthetic images are enabled but the user did not give an explicit
+    # probability, use a sensible default so ``--synthetic`` actually has an
+    # effect (otherwise synthetic_prob stays 0.0 and no sample is replaced).
+    synthetic_prob = pick("synthetic_prob", src.synthetic_prob)
+    if (
+        getattr(args, "synthetic", False)
+        and args.synthetic_prob is None
+        and synthetic_prob == 0.0
+    ):
+        synthetic_prob = 0.3
+
     return TrainConfig(
-        dataset=pick("dataset", src.dataset),
+        dataset=dataset,
         weights=weights,
         backbone=backbone,
         img_size=pick("img_size", src.img_size),
@@ -281,6 +385,9 @@ def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -
         limit=pick("limit", src.limit),
         unfreeze_backbone=pick("unfreeze_backbone", src.unfreeze_backbone),
         seed=pick("seed", src.seed),
+        augment=_build_augment_config(args, src.augment),
+        synthetic=_build_synthetic_config(args, src.synthetic),
+        synthetic_prob=synthetic_prob,
     )
 
 
@@ -316,15 +423,14 @@ def _cmd_train(args, model_name: str) -> int:
         model = build_model(model_name, config, device)
         start_epoch = 1
 
-    dataset_name = args.dataset_name or _default_dataset_name(model_name)
+    dataset_name = _dataset_kind(model_name, args.dataset_name)
     train_loader, val_loader, n_train, n_val = _make_train_val_loaders(
         dataset_name,
         config.dataset,
         _task_transform(model_name, config.img_size),
         config,
-        args.split,
     )
-    print(f"[data] {n_train + n_val} samples from {config.dataset} ({dataset_name})")
+    print(f"[data] {n_train + n_val} samples from {_fmt_roots(config.dataset)} ({dataset_name})")
     print(f"[data] train: {n_train} | val: {n_val}")
 
     if config.epochs < start_epoch:
@@ -374,7 +480,7 @@ def _cmd_eval(args, model_name: str) -> int:
     apply_checkpoint(model, ckpt)
     model.eval()
 
-    dataset_name = args.dataset_name or _default_dataset_name(model_name)
+    dataset_name = _dataset_kind(model_name, args.dataset_name)
     eval_loader, n_eval = _make_eval_loader(
         dataset_name,
         config.dataset,

@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from coin_cntr.data.augment import AugmentationConfig
+from coin_cntr.data.synthetic import SyntheticConfig
+
 # Default dataset root: the raw multi-coin dataset. Single-coin crops are cut on
 # the fly in memory (see ``coin_cntr.data.single_coin.SingleCoinDataset``); no
 # cached ``single_coin`` directory is required.
@@ -62,9 +65,14 @@ class TrainConfig:
     probing, head-only checkpoints are written by default and the backbone is
     re-loaded from ``weights`` on load; ``weights`` may be ``None`` only for
     random-initialized smoke tests or full (backbone-included) checkpoints.
+
+    ``dataset`` may be a single directory or a list of directories; when several
+    are given they are combined into one unified dataset. ``augment`` /
+    ``synthetic`` configure the shared augmentation and on-the-fly synthetic
+    images (``None`` disables them).
     """
 
-    dataset: Path = DEFAULT_DATASET
+    dataset: Path | list[Path] = DEFAULT_DATASET
     weights: Path | None = DEFAULT_DINOV3_WEIGHTS
     # Backbone variant name (key into the backbone registry). ``None`` means
     # "use the model's default backbone" (e.g. ``dinov3-vitb16``).
@@ -78,19 +86,79 @@ class TrainConfig:
     limit: int | None = None
     unfreeze_backbone: bool = False
     seed: int = 0
+    augment: AugmentationConfig | None = None
+    synthetic: SyntheticConfig | None = None
+    synthetic_prob: float = 0.0
 
     def to_dict(self) -> dict:
         d = asdict(self)
         # Stringify paths so checkpoints can be loaded with weights_only=True.
-        d["dataset"] = str(d["dataset"])
+        if isinstance(d["dataset"], (list, tuple)):
+            d["dataset"] = [str(p) for p in d["dataset"]]
+        else:
+            d["dataset"] = str(d["dataset"])
         if d["weights"] is not None:
             d["weights"] = str(d["weights"])
+        if d.get("augment") is not None:
+            d["augment"] = _augment_to_serializable(d["augment"])
+        if d.get("synthetic") is not None:
+            d["synthetic"] = _synthetic_to_serializable(d["synthetic"])
         return d
 
     @classmethod
     def from_dict(cls, data: dict) -> "TrainConfig":
         data = dict(data)
-        data["dataset"] = Path(data["dataset"])
+        dataset = data["dataset"]
+        if isinstance(dataset, (list, tuple)):
+            data["dataset"] = [Path(p) for p in dataset]
+        else:
+            data["dataset"] = Path(dataset)
         if data.get("weights") is not None:
             data["weights"] = Path(data["weights"])
+        if data.get("augment") is not None:
+            data["augment"] = _augment_from_dict(data["augment"])
+        if data.get("synthetic") is not None:
+            data["synthetic"] = _synthetic_from_dict(data["synthetic"])
         return cls(**data)
+
+
+#: AugmentationConfig fields whose value is a (min, max) float pair.
+_AUG_RANGES = ("brightness", "contrast", "saturation", "hue", "context_scale_range")
+
+
+def _augment_from_dict(data: dict) -> AugmentationConfig:
+    """Rebuild an :class:`AugmentationConfig` from a serialized dict."""
+    data = dict(data)
+    for key in _AUG_RANGES:
+        if key in data and data[key] is not None:
+            data[key] = tuple(float(v) for v in data[key])
+    return AugmentationConfig(**data)
+
+
+def _augment_to_serializable(data: dict) -> dict:
+    """Normalize an :class:`AugmentationConfig` dict (from ``asdict``) for storage."""
+    return dict(data)
+
+
+def _synthetic_to_serializable(data: dict) -> dict:
+    """Normalize a :class:`SyntheticConfig` dict (from ``asdict``) for storage.
+
+    ``asdict`` leaves ``Path`` objects as-is; convert them to strings so the
+    checkpoint stays JSON / ``weights_only`` friendly.
+    """
+    d = dict(data)
+    d["backgrounds_dir"] = str(d["backgrounds_dir"])
+    d["template_roots"] = [str(p) for p in d["template_roots"]]
+    d["num_coins_range"] = tuple(int(v) for v in d["num_coins_range"])
+    d["scale_range"] = tuple(float(v) for v in d["scale_range"])
+    return d
+
+
+def _synthetic_from_dict(data: dict) -> SyntheticConfig:
+    """Rebuild a :class:`SyntheticConfig` from a serialized dict."""
+    data = dict(data)
+    data["backgrounds_dir"] = Path(data["backgrounds_dir"])
+    data["template_roots"] = [Path(p) for p in data.get("template_roots", [])]
+    data["num_coins_range"] = tuple(int(v) for v in data["num_coins_range"])
+    data["scale_range"] = tuple(float(v) for v in data["scale_range"])
+    return SyntheticConfig(**data)

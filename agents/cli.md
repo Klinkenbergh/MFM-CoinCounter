@@ -40,14 +40,21 @@ uv run coin_cntr dino-seg train \
 uv run coin_cntr dino-seg train \
   --dataset datasets/euro-coin-detection-tfngl \
   --dataset-name euro-coin-segmentation --split train
+
+# ...or combine several datasets into one training set, with augmentation and
+# on-the-fly synthetic images
+uv run coin_cntr dino-single train \
+  --dataset datasets/euro-coins-dataset,datasets/custom-coin-ds \
+  --dataset datasets/euro-coin-detection-tfngl \
+  --synthetic --synthetic-prob 0.3
 ```
 
 Options:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--dataset PATH` | `datasets/euro-coins-dataset` | Dataset root (the raw multi-coin dataset; single-coin crops are cut on the fly). |
-| `--dataset-name NAME` | task default | Dataset kind from the registry. Defaults to `single-coin` for classification and `euro-coin-raw-segmentation` for segmentation (also `euro-coin-detection`, `euro-coin-segmentation`). |
+| `--dataset PATH[,PATH...]` | `datasets/euro-coins-dataset` | Dataset root(s). Repeatable and/or comma-separated; several roots are combined into one unified dataset (any mix of formats). |
+| `--dataset-name NAME` | task default | Dataset kind from the registry. Defaults to `unified-single` for classification and `unified-segmentation` for segmentation (also `single-coin`, `euro-coin-detection`, `euro-coin-segmentation`, `euro-coin-raw-segmentation`). |
 | `--split NAME` | — | Split to read for datasets with `train/`/`valid/`/`test/` (e.g. `test`). |
 | `--backbone NAME` | model default | Backbone variant (`dinov3-vits16`, `dinov3-vitb16`, `dinov3-vitl16`). If set, `--out` defaults to `models/trained/<model>-<backbone>`. |
 | `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. With `--backbone`, defaults to that variant's `model.safetensors`. |
@@ -65,6 +72,33 @@ Options:
 | `--resume` | off | Continue from the latest checkpoint. |
 | `--out DIR` | `models/trained/<model>` | Checkpoint directory. |
 | `--device auto/cpu/cuda/mps` | `auto` | Device. |
+
+Data-augmentation options (unified datasets only; on by default):
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--no-aug` | off | Disable data augmentation. |
+| `--no-context-crop` | off | Use the tight bounding-box crop instead of a context crop (single-coin). |
+| `--aug-rotation-prob X` | `0.5` | Probability of 90° rotation. |
+| `--aug-color-prob X` | `0.5` | Probability of color jitter. |
+| `--aug-brightness X` | `0.2` | Brightness jitter half-range. |
+| `--aug-contrast X` | `0.2` | Contrast jitter half-range. |
+| `--aug-saturation X` | `0.2` | Saturation jitter half-range. |
+| `--aug-hue X` | `0.05` | Hue jitter half-range. |
+| `--aug-context-scale-min X` | `1.5` | Context-crop side multiplier, min. |
+| `--aug-context-scale-max X` | `3.0` | Context-crop side multiplier, max. |
+
+Synthetic-image options (unified datasets only; off by default):
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--synthetic` | off | Enable on-the-fly synthetic coin-on-table images. |
+| `--no-synthetic` | off | Disable synthetic images (overrides a resumed config). |
+| `--synthetic-prob X` | `0.3` | Fraction of samples replaced by synthetic ones. |
+| `--synthetic-coins N` | `4` | Max coins per synthetic multi-coin image. |
+| `--synthetic-scale-min X` | `0.08` | Synthetic coin side as fraction of background, min. |
+| `--synthetic-scale-max X` | `0.20` | Synthetic coin side as fraction of background, max. |
+| `--synthetic-backgrounds DIR` | `datasets/backgrounds` | Background (table) image directory. |
 
 ### `eval`
 

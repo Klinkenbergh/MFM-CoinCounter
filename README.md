@@ -64,7 +64,7 @@ uv run coin_cntr dino-single eval --test
 
 # --- Segmentation (dino-seg) --------------------------------------------------
 # Train the per-patch segmentation model. Defaults to the raw euro-coins-dataset
-# (euro-coin-raw-segmentation) with the same deterministic split as dino-single.
+# (unified-segmentation) with the same deterministic split as dino-single.
 uv run coin_cntr dino-seg train --epochs 10 --save-best
 
 # Evaluate on the deterministic validation / test split
@@ -96,10 +96,13 @@ uv run coin_cntr --help
 
 Useful flags:
 
-* `--dataset-name` selects the dataset kind from the registry: `single-coin`
-  (classification) and `euro-coin-raw-segmentation` (segmentation) for the raw
-  dataset, or `euro-coin-detection` / `euro-coin-segmentation` for the Roboflow
-  splits.
+* `--dataset` is repeatable and/or comma-separated; several dataset roots are
+  combined into one unified dataset (any mix of formats). Default:
+  `datasets/euro-coins-dataset`.
+* `--dataset-name` selects the dataset kind from the registry. Defaults to
+  `unified-single` (classification) / `unified-segmentation` (segmentation); the
+  legacy kinds `single-coin`, `euro-coin-detection`,
+  `euro-coin-segmentation`, `euro-coin-raw-segmentation` are also available.
 * `--backbone` switches the backbone size (`dinov3-vits16`, `dinov3-vitb16`,
   `dinov3-vitl16`); the checkpoint dir becomes `models/trained/<model>-<backbone>`.
 * `--split` picks a `train`/`valid`/`test` directory for folder-based datasets.
@@ -107,6 +110,9 @@ Useful flags:
 * `--test` evaluates the held-out test split (for raw datasets this is the
   deterministic image-level test split; for folder-based datasets it evaluates the
   whole selected split).
+* Data augmentation (`--no-aug`, `--no-context-crop`, `--aug-*`) and on-the-fly
+  synthetic images (`--synthetic`, `--synthetic-prob`, `--synthetic-coins`) are
+  configurable for the unified datasets.
 * Checkpoints store the per-epoch training/validation history, so the learning
   curves can be re-drawn on load without re-training.
 

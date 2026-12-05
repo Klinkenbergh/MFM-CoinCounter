@@ -44,7 +44,7 @@ The training pipeline lives in `src/coin_cntr/`, split into focused submodules:
 |--------|---------|
 | `backbones/` | Backbone registry + factories (`dinov3-vitb16` via `timm`); uniform `Backbone` adapter. |
 | `models/` | Model registry + one file per model; `build_model`; defines the `dino-single` model. |
-| `data/` | Dataset registry + one file per dataset; transforms; `crop_dataset` (single-coin crop utility). |
+| `data/` | Reader + unified dataset (one code path); legacy per-format datasets delegate to it; transforms; augmentation; synthetic images; `crop_dataset`. |
 | `training.py` | `train_one_epoch`, `validate`, `fit` (with per-epoch checkpointing). |
 | `checkpoint.py` | Save / load checkpoints, find the latest one. |
 | `config.py` | `TrainConfig` dataclass + default paths (`trained_dir`). |
