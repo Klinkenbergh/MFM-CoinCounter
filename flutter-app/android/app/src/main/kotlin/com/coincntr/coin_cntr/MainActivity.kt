@@ -6,8 +6,10 @@ import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import androidx.exifinterface.media.ExifInterface
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -105,6 +107,7 @@ class MainActivity : FlutterActivity() {
     }
 
     // ----------------------------------------------------------------- infer
+    @RequiresApi(Build.VERSION_CODES.JELLY_BEAN_MR1)
     private fun infer(bytes: ByteArray?, result: MethodChannel.Result) {
         val s = session
         if (s == null) {
@@ -140,7 +143,7 @@ class MainActivity : FlutterActivity() {
             val inferMs = (t3 - t2) / 1_000_000.0
 
             // Output is a [1, 8] float tensor.
-            val value = ortResult.get(0).getValue()
+            val value = ortResult.get(0).value
             val logits = (value as Array<FloatArray>)[0]
             val argmax = logits.indices.maxByOrNull { logits[it] } ?: -1
 
