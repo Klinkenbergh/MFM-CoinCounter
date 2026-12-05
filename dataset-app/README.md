@@ -88,7 +88,10 @@ runs cross-view correspondence so you only label one image per scene:
    and finishes (duration + matched/added/unmatched counts). Every image's coins
    are matched across views (homography + appearance), missed coins are added
    (source `projected`), and spurious detections are flagged (source
-   `unmatched`). The result is cached on disk.
+   `unmatched`). The result is cached on disk and includes the reference→view
+   **homography** and each coin's **projected ellipse** (the perspective shape),
+   so coins can later be cut out accurately. Coins matched in only one view are
+   flagged with a **red dashed ring** (`low_support`) for review.
 3. Label the **reference** image's coins (each shows its id). **Propagate** then
    copies those denominations to every coin with the same id in the other images
    of the scene. Propagate is **non-destructive**: it works on the circles you've
@@ -98,7 +101,11 @@ runs cross-view correspondence so you only label one image per scene:
    id by re-assigning, or delete spurious coins. Unclassified circles (no group
    yet) are drawn **dashed and bright** so they stand out for review. Auto-save
    persists everything.
-5. **Mark done** each verified image; export only includes done images.
+5. If detection struggles on a view, use **Rough** mode: toggle it, click to drop
+   approximate coin positions (drag to set radius, **Clear rough** to reset), then
+   **Analyze** again — the rough set replaces that image's detected circles and
+   each one snaps to the nearest accurate detection.
+6. **Mark done** each verified image; export only includes done images.
 
 ### Keyboard shortcuts
 
@@ -170,11 +177,16 @@ uv run python -m app.cli scenes [--raw datasets/custom-coin-ds/raw-images] [--ga
 ```bash
 uv run python -m app.cli analyze <scene-index> \
     [--raw datasets/custom-coin-ds/raw-images] [--gap 15.0] \
-    [--reference <stem>] [--config cfg.json]
+    [--reference <stem>] [--config cfg.json] \
+    [--rough rough.json] [--dump-geometry geometry.json]
 ```
 
-Reports per-image matched/added/unmatched counts and flags scenes whose
-homography had few inliers.
+Reports per-image matched/added/unmatched counts, flags scenes whose homography
+had few inliers, and lists low-support coins (matched in only one view).
+`--rough` refines detection from a JSON file of approximate positions
+(`{ "stem": [{cx, cy, r}, ...] }`); `--dump-geometry` writes the reference→view
+homographies, each coin's projected ellipse, and cross-view support to a JSON
+file for later accurate coin cutting.
 
 ---
 

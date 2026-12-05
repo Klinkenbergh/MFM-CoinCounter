@@ -56,6 +56,14 @@ APPEARANCE_MIN = 0.40
 #: Square side of the appearance crop descriptor.
 DESCRIPTOR_SIZE = 64
 
+#: A rough annotation snaps to the nearest detection within this fraction of its
+#: radius; otherwise the rough circle is kept as-is (coins the detector missed).
+REFINE_SNAP_TOL = 0.6
+
+#: A reference coin matched in fewer than this many views is "appears in only a
+#: single image" and flagged as low-support (candidate spurious detection).
+MIN_CONSISTENT_VIEWS = 2
+
 
 # --------------------------------------------------------------------------- #
 # Scene grouping
@@ -131,6 +139,51 @@ def _detect_stem(
     return path, rgb, dets
 
 
+def _refine_with_rough(
+    rgb: np.ndarray,
+    rough: list[dict],
+    dets: list[Detection],
+    color: ColorConfig,
+) -> list[Detection]:
+    """Refine rough user annotations into accurate circles.
+
+    ``rough`` is ``[{cx, cy, r}, ...]`` (the user's approximate coin positions).
+    Each rough circle snaps to the nearest detected circle within
+    ``REFINE_SNAP_TOL`` of its radius (adopting the detection's accurate
+    geometry); if there is no nearby detection the rough circle is kept as-is
+    (so the user can add coins the detector missed). The rough set **replaces**
+    the detection set for that image — detections not near any rough circle are
+    dropped. Circles without a detection are colour-classified on the fly.
+    """
+    if not rough:
+        # No rough annotations for this image: keep the detector's circles.
+        return dets
+    refined: list[Detection] = []
+    used: set[int] = set()
+    for rc in rough:
+        rcx, rcy = float(rc["cx"]), float(rc["cy"])
+        rr = float(rc.get("r", 20.0))
+        # Rough circles need a usable radius for snapping / cropping.
+        rr = max(rr, 8.0)
+        tol = REFINE_SNAP_TOL * max(rr, 1.0)
+        best: int | None = None
+        best_dist = float("inf")
+        for di, det in enumerate(dets):
+            if di in used:
+                continue
+            dist = float(np.hypot(det.cx - rcx, det.cy - rcy))
+            if dist <= tol and dist < best_dist:
+                best, best_dist = di, dist
+        if best is not None:
+            used.add(best)
+            refined.append(dets[best])
+        else:
+            d = Detection(cx=rcx, cy=rcy, r=rr, confidence=1.0, source="rough")
+            d.group = classify_group(crop_circle(rgb, rcx, rcy, rr), color)
+            refined.append(d)
+    return refined
+
+
 def _gray_small(rgb: np.ndarray, max_dim: int = FEATURE_MAX_DIM) -> tuple[np.ndarray, float]:
     """Return a grayscale copy downscaled to ``max_dim`` and its scale factor."""
     h, w = rgb.shape[:2]
@@ -181,6 +234,39 @@ def _projected_radius(H: np.ndarray, cx: float, cy: float, r: float, ref_scale: 
     return float(np.hypot(p2[0] - p1[0], p2[1] - p1[1]))
 
 
+def _projected_ellipse(
+    H: np.ndarray,
+    cx: float,
+    cy: float,
+    r: float,
+    ref_scale: float,
+    tgt_scale: float,
+    n: int = 36,
+) -> dict:
+    """Project a reference circle into the target frame and fit an ellipse.
+
+    A circle on the table maps to an **ellipse** under the perspective
+    homography (the projective distortion the user wants captured). We sample
+    points on the reference circle, project them through ``H``, and fit an
+    ellipse with ``cv2.fitEllipse``. Returns ``{"cx", "cy", "a", "b", "angle"}``
+    in full-resolution target pixels (``angle`` in degrees).
+    """
+    angles = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
+    xs = cx + r * np.cos(angles)
+    ys = cy + r * np.sin(angles)
+    pts = np.array([_project(H, float(x), float(y), ref_scale, tgt_scale) for x, y in zip(xs, ys)], dtype=np.float32)
+    if len(pts) < 5:
+        return {"cx": cx, "cy": cy, "a": r, "b": r, "angle": 0.0}
+    (ecx, ecy), (ma, ma2), angle = cv2.fitEllipse(pts)
+    return {
+        "cx": float(ecx),
+        "cy": float(ecy),
+        "a": float(ma),
+        "b": float(ma2),
+        "angle": float(angle),
+    }
+
+
 def _crop_descriptor(rgb: np.ndarray, cx: float, cy: float, r: float, size: int = DESCRIPTOR_SIZE) -> tuple[np.ndarray, np.ndarray] | None:
     crop = crop_circle(rgb, cx, cy, r)
     if crop.size == 0 or min(crop.shape[:2]) < 2:
@@ -226,6 +312,9 @@ class CoinView:
     source: str  # reference / matched / projected / unmatched / detected
     similarity: float | None = None
     confidence: float = 1.0
+    #: Projected ellipse (cx, cy, a, b, angle) of the reference circle under the
+    #: view homography; captures the perspective distortion for accurate cutting.
+    ellipse: dict | None = None
 
 
 @dataclass
@@ -242,6 +331,13 @@ class SceneResult:
     views: dict[str, list[CoinView]]
     stats: dict
     low_inlier: list[str] = field(default_factory=list)
+    #: stem -> {"H": [9 floats], "ref_scale", "tgt_scale"} for the reference->stem
+    #: homography, so the projective transform can be recovered for later cutting.
+    homographies: dict[str, dict] = field(default_factory=dict)
+    #: reference coin index -> number of views (incl. reference) it was matched in.
+    coin_support: dict[int, int] = field(default_factory=dict)
+    #: reference coin indices with low cross-view support (appear in few views).
+    low_support: list[int] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -259,6 +355,7 @@ class SceneResult:
                         "confidence": v.confidence,
                         "source": v.source,
                         "similarity": v.similarity,
+                        "ellipse": v.ellipse,
                     }
                     for v in views
                 ]
@@ -266,6 +363,9 @@ class SceneResult:
             },
             "stats": self.stats,
             "low_inlier": self.low_inlier,
+            "homographies": self.homographies,
+            "coin_support": self.coin_support,
+            "low_support": self.low_support,
         }
 
     @classmethod
@@ -280,6 +380,7 @@ class SceneResult:
                     source=o["source"],
                     similarity=o.get("similarity"),
                     confidence=o.get("confidence", 1.0),
+                    ellipse=o.get("ellipse"),
                 )
                 for o in objs
             ]
@@ -292,6 +393,9 @@ class SceneResult:
             views=views,
             stats=data["stats"],
             low_inlier=data.get("low_inlier", []),
+            homographies=data.get("homographies", {}),
+            coin_support={int(k): v for k, v in data.get("coin_support", {}).items()},
+            low_support=list(data.get("low_support", [])),
         )
 
 
@@ -352,14 +456,17 @@ def _match_view(
         matched_by_ref[idx] = (di, sim)
 
     for idx, rc in enumerate(reference_coins):
+        # The projected ellipse is the reference circle warped by H — it is the
+        # true perspective shape of the coin in this view.
+        ellipse = _projected_ellipse(H, rc["cx"], rc["cy"], rc["r"], ref_scale, tgt_scale)
         if idx in matched_by_ref:
             di, sim = matched_by_ref[idx]
             td = target_dets[di]
-            views.append(CoinView(td.cx, td.cy, td.r, "matched", sim, td.confidence))
+            views.append(CoinView(td.cx, td.cy, td.r, "matched", sim, td.confidence, ellipse))
         else:
             px, py = _project(H, rc["cx"], rc["cy"], ref_scale, tgt_scale)
             pr = max(1.0, _projected_radius(H, rc["cx"], rc["cy"], rc["r"], ref_scale, tgt_scale))
-            views.append(CoinView(px, py, pr, "projected", None, 1.0))
+            views.append(CoinView(px, py, pr, "projected", None, 1.0, ellipse))
 
     # Target detections with no verified match are candidate false positives.
     matched_dets = {di for _, di, _ in verified}
@@ -381,6 +488,7 @@ def analyze_scene(
     config_hash: str,
     reference_labels: dict[str, dict] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    rough_labels: dict[str, list[dict]] | None = None,
 ) -> SceneResult:
     """Detect + correspond all images in a scene and improve detection.
 
@@ -388,7 +496,10 @@ def analyze_scene(
     (used to seed reference denominations when the reference was already
     labeled). ``on_progress`` (if given) is called as
     ``on_progress(done, total, stem)`` after each image is processed, so a
-    caller can report live progress. Returns a :class:`SceneResult`.
+    caller can report live progress. ``rough_labels`` maps a stem to a list of
+    ``{cx, cy, r}`` rough circles; for covered stems the rough set **replaces**
+    the detection set (each circle is refined to the nearest detection, see
+    :func:`_refine_with_rough`). Returns a :class:`SceneResult`.
     """
     if reference not in stems:
         raise ValueError(f"reference '{reference}' not in scene stems {stems}")
@@ -398,7 +509,10 @@ def analyze_scene(
     # Detect the reference first so it is available for matching every other view.
     ref_path, ref_rgb, ref_dets = _detect_stem(reference, image_dir, detection, color)
 
-    # Build the reference coin list.
+    # Build the reference coin list. If the user supplied rough annotations for
+    # the reference, refine the detection set first (but labeled reference coins
+    # from reference_labels still take precedence).
+    ref_dets = _refine_with_rough(ref_rgb, rough_labels[reference], ref_dets, color) if rough_labels and reference in rough_labels else ref_dets
     reference_coins: list[dict] = []
     if reference_labels:
         for idx, rc in enumerate(reference_labels):
@@ -418,11 +532,18 @@ def analyze_scene(
             )
 
     views: dict[str, list[CoinView]] = {
-        reference: [CoinView(rc["cx"], rc["cy"], rc["r"], "reference", None, 1.0) for rc in reference_coins]
+        reference: [
+            CoinView(rc["cx"], rc["cy"], rc["r"], "reference", None, 1.0, {"cx": rc["cx"], "cy": rc["cy"], "a": rc["r"], "b": rc["r"], "angle": 0.0})
+            for rc in reference_coins
+        ]
     }
 
     stats = {"matched": 0, "added": 0, "unmatched": 0}
     low_inlier: list[str] = []
+    homographies: dict[str, dict] = {
+        reference: {"H": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "ref_scale": 1.0, "tgt_scale": 1.0}
+    }
+    coin_support = {i: 1 for i in range(len(reference_coins))}
 
     ref_gray, ref_scale = _gray_small(ref_rgb)
 
@@ -434,6 +555,8 @@ def analyze_scene(
         if stem == reference:
             continue
         path, rgb, dets = _detect_stem(stem, image_dir, detection, color)
+        if rough_labels and stem in rough_labels:
+            dets = _refine_with_rough(rgb, rough_labels[stem], dets, color)
         tgt_gray, tgt_scale = _gray_small(rgb)
         H, inliers = _homography(ref_gray, tgt_gray)
         if H is None:
@@ -442,6 +565,11 @@ def analyze_scene(
             low_inlier.append(stem)
             stats["unmatched"] += len(dets)
         else:
+            homographies[stem] = {
+                "H": H.flatten().tolist(),
+                "ref_scale": ref_scale,
+                "tgt_scale": tgt_scale,
+            }
             v, matched, added = _match_view(reference_coins, dets, rgb, ref_rgb, H, ref_scale, tgt_scale)
             views[stem] = v
             stats["matched"] += matched
@@ -449,9 +577,16 @@ def analyze_scene(
             stats["unmatched"] += sum(1 for x in v if x.source == "unmatched")
             if inliers < 2 * MIN_GOOD_MATCHES:
                 low_inlier.append(stem)
+            # Cross-view support: count how many views each reference coin was
+            # matched in (the reference itself counts as one view).
+            for idx in range(min(len(v), len(reference_coins))):
+                if v[idx].source == "matched":
+                    coin_support[idx] += 1
         done += 1
         if on_progress:
             on_progress(done, total, stem)
+
+    low_support = [i for i, sup in coin_support.items() if sup < MIN_CONSISTENT_VIEWS]
 
     return SceneResult(
         scene_id=scene_id,
@@ -462,6 +597,9 @@ def analyze_scene(
         views=views,
         stats=stats,
         low_inlier=low_inlier,
+        homographies=homographies,
+        coin_support=coin_support,
+        low_support=low_support,
     )
 
 

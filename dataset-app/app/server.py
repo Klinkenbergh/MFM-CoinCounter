@@ -109,6 +109,12 @@ class PropagateIn(BaseModel):
     reference_denoms: dict[int, int]
 
 
+class AnalyzeIn(BaseModel):
+    #: stem -> list of rough {cx, cy, r} annotations used to refine detection.
+    #: For a covered stem the rough set replaces the detector's circles.
+    rough: dict[str, list[dict]] | None = None
+
+
 # --- Scene persistence ------------------------------------------------------
 
 
@@ -386,16 +392,22 @@ def save_scenes(payload: SceneIn) -> JSONResponse:
 
 
 @app.post("/api/scenes/{scene_id}/analyze")
-def analyze_scene_endpoint(scene_id: str) -> JSONResponse:
+def analyze_scene_endpoint(scene_id: str, payload: AnalyzeIn | None = None) -> JSONResponse:
     """Start a background scene-analysis job; returns ``{job_id, total}``.
 
     The caller polls ``GET /api/jobs/{job_id}`` for live progress. The job
     detects + corresponds every image, writes the baseline per-stem objects
     (with ids) to the working labels, and caches the result.
+
+    ``payload.rough`` (optional) maps a stem to a list of ``{cx, cy, r}`` rough
+    annotations; for covered stems the rough set replaces the detector's circles
+    and each one is refined to the nearest detection (see
+    :func:`app.core.correspondence._refine_with_rough`).
     """
     scene = _find_scene(scene_id)
     detection, color = _load_configs()
     cfg_hash = config_hash(detection, color)
+    rough_labels = payload.rough if payload else None
 
     # Seed reference denominations from the reference's working labels (if any).
     reference_labels = None
@@ -432,6 +444,7 @@ def analyze_scene_endpoint(scene_id: str) -> JSONResponse:
                 cfg_hash,
                 reference_labels=reference_labels,
                 on_progress=on_progress,
+                rough_labels=rough_labels,
             )
             # Write the baseline per-stem objects (with ids) so the ids survive a
             # refresh; preserve each image's `done` flag.
@@ -460,6 +473,16 @@ def analyze_scene_endpoint(scene_id: str) -> JSONResponse:
 
     threading.Thread(target=run, daemon=True).start()
     return JSONResponse({"job_id": job.job_id, "scene_id": scene_id, "total": job.total})
+
+
+@app.get("/api/scenes/{scene_id}/result")
+def scene_result(scene_id: str) -> JSONResponse:
+    """Return the cached analysis result (incl. homographies, per-coin ellipses
+    and cross-view support) so the frontend can restore it after a reload."""
+    data = SceneCache(CACHE_DIR).get(scene_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"scene '{scene_id}' has not been analyzed yet")
+    return JSONResponse(data)
 
 
 @app.get("/api/jobs/{job_id}")

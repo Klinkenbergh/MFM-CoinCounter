@@ -28,6 +28,8 @@ const state = {
   selectedScene: -1,
   sceneResults: {}, // scene_id -> analysis result
   analysisRunning: false,
+  rough: {}, // stem -> [{cx, cy, r}] rough annotations for the next analysis
+  roughMode: false,
 };
 
 // Pan/zoom view transform: screen = image * scale + (tx, ty)
@@ -51,6 +53,7 @@ const sceneStats = document.getElementById("scene-stats");
 const sceneRefSelect = document.getElementById("scene-ref-select");
 const doneBtn = document.getElementById("btn-done");
 const analyzeBtn = document.getElementById("btn-analyze-scene");
+const roughBtn = document.getElementById("btn-rough");
 
 // --- Helpers --------------------------------------------------------------
 
@@ -126,10 +129,43 @@ function render() {
 
   ctx.drawImage(state.image, view.tx, view.ty, state.width * view.scale, state.height * view.scale);
 
+  drawRough();
   for (let i = 0; i < state.objects.length; i++) {
     drawCoin(i);
   }
   drawSelected();
+}
+
+function drawRough() {
+  const rough = state.rough[state.stem];
+  if (!rough || !rough.length) return;
+  ctx.save();
+  ctx.strokeStyle = "#f0c040";
+  ctx.setLineDash([4, 4]);
+  ctx.lineWidth = 2;
+  rough.forEach((rc) => {
+    const c = imgToScreen(rc.cx, rc.cy);
+    const r = Math.max(3, rc.r * view.scale);
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#f0c040";
+    ctx.font = `${Math.max(10, r * 0.2)}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText("~", c.x, c.y + r + 2);
+  });
+  ctx.restore();
+}
+
+function isLowSupport(obj) {
+  const scene = state.scenes[state.selectedScene];
+  if (!scene || !state.stem || !scene.stems.includes(state.stem)) return false;
+  const result = state.sceneResults[scene.id];
+  if (!result || obj.id == null) return false;
+  const sup = result.coin_support ? result.coin_support[obj.id] : undefined;
+  if (sup !== undefined) return sup < 2;
+  return (result.low_support || []).includes(obj.id);
 }
 
 function drawCoin(i) {
@@ -146,6 +182,18 @@ function drawCoin(i) {
   if (!hasGroup) ctx.setLineDash([6, 4]); // dashed = unclassified / needs review
   ctx.stroke();
   ctx.setLineDash([]);
+
+  // Low-support coin (appears in few views) — warn the user to review it.
+  if (isLowSupport(obj)) {
+    ctx.save();
+    ctx.strokeStyle = "#ff5b5b";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r + 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Denomination label near the circle.
   if (obj.denom != null) {
@@ -232,6 +280,16 @@ canvas.addEventListener("mousedown", (e) => {
     return;
   }
 
+  if (e.button === 0 && state.roughMode) {
+    // Rough mode: every left-click places an approximate coin position.
+    const p = screenToImg(sx, sy);
+    const rough = state.rough[state.stem] || (state.rough[state.stem] = []);
+    rough.push({ cx: p.x, cy: p.y, r: 0 });
+    drag = { type: "rough-add", index: rough.length - 1 };
+    render();
+    return;
+  }
+
   const hit = hitTest(sx, sy);
   if (hit) {
     state.selected = hit.index;
@@ -291,12 +349,20 @@ window.addEventListener("mousemove", (e) => {
     const r = Math.hypot(sx - c.x, sy - c.y) / view.scale;
     obj.r = Math.max(3, r);
     render();
+  } else if (drag.type === "rough-add") {
+    const rough = state.rough[state.stem];
+    if (!rough || !rough[drag.index]) return;
+    const rc = rough[drag.index];
+    const c = imgToScreen(rc.cx, rc.cy);
+    const r = Math.hypot(sx - c.x, sy - c.y) / view.scale;
+    rc.r = Math.max(3, r);
+    render();
   }
 });
 
 window.addEventListener("mouseup", () => {
   if (drag) {
-    scheduleAutosave();
+    if (drag.type !== "rough-add") scheduleAutosave();
     drag = null;
   }
 });
@@ -377,6 +443,27 @@ function setAddMode(on) {
 }
 
 addModeEl.addEventListener("click", () => setAddMode(!addMode));
+
+function setRoughMode(on) {
+  state.roughMode = on;
+  if (on) setAddMode(false);
+  canvas.style.cursor = on ? "crosshair" : addMode ? "copy" : "default";
+  roughBtn.classList.toggle("active", on);
+  setStatus(
+    on
+      ? `Rough mode: click to place an approximate coin position (${state.stem || "no image"}). Click Analyze to refine detection.`
+      : ""
+  );
+}
+
+roughBtn.addEventListener("click", () => setRoughMode(!state.roughMode));
+
+document.getElementById("btn-clear-rough").addEventListener("click", () => {
+  state.rough[state.stem] = [];
+  setRoughMode(false);
+  render();
+  setStatus(`Cleared rough annotations for ${state.stem}.`);
+});
 
 function refreshList() {
   imageList.innerHTML = "";
@@ -626,6 +713,21 @@ function selectScene(i) {
   updateSceneStats();
   updateSceneMembership();
   refreshList();
+  loadCachedSceneResult(i);
+}
+
+function loadCachedSceneResult(i) {
+  const scene = state.scenes[i];
+  if (!scene || state.sceneResults[scene.id]) return;
+  // Restore a previously-analyzed result (incl. homographies / low-support flags)
+  // from the cache so they survive a page reload.
+  fetchJSON(`/api/scenes/${scene.id}/result`)
+    .then((res) => {
+      state.sceneResults[scene.id] = res;
+      updateSceneStats();
+      if (state.stem && scene.stems.includes(state.stem)) render();
+    })
+    .catch(() => { /* not analyzed yet */ });
 }
 
 function updateSceneMembership() {
@@ -684,7 +786,12 @@ function updateSceneStats() {
   }
   const result = state.sceneResults[scene.id];
   sceneStats.textContent = result
-    ? `Scene ${scene.id}: ${result.stats.matched} matched, ${result.stats.added} added, ${result.stats.unmatched} unmatched.`
+    ? `Scene ${scene.id}: ${result.stats.matched} matched, ${result.stats.added} added, ${result.stats.unmatched} unmatched` +
+      (result.low_support && result.low_support.length
+        ? `; ${result.low_support.length} low-support coin(s) flagged`
+        : "") +
+      (result.homographies ? `; homography saved for ${Object.keys(result.homographies).length} image(s)` : "") +
+      "."
     : `Scene ${scene.id} (${scene.stems.length} images). Reference: ${scene.reference}. Not analyzed yet.`;
 }
 
@@ -759,7 +866,13 @@ async function analyzeScene() {
   state.analysisRunning = true;
   analyzeBtn.disabled = true;
   try {
-    const res = await fetch(`/api/scenes/${scene.id}/analyze`, { method: "POST" });
+    const hasRough = Object.keys(state.rough).some((s) => (state.rough[s] || []).length > 0);
+    const opts = { method: "POST" };
+    if (hasRough) {
+      opts.headers = { "Content-Type": "application/json" };
+      opts.body = JSON.stringify({ rough: state.rough });
+    }
+    const res = await fetch(`/api/scenes/${scene.id}/analyze`, opts);
     if (!res.ok) {
       const detail = await res.json().catch(() => ({}));
       throw new Error(detail.detail || `analyze failed: ${res.status}`);
@@ -769,7 +882,11 @@ async function analyzeScene() {
     const job = await pollAnalysisJob(data.job_id, scene, t0);
     const result = job.result || job;
     state.sceneResults[scene.id] = result;
-    setStatus(`Scene ${scene.id}: ${result.stats.matched} matched, ${result.stats.added} added, ${result.stats.unmatched} unmatched.`);
+    const lowN = (result.low_support || []).length;
+    setStatus(
+      `Scene ${scene.id}: ${result.stats.matched} matched, ${result.stats.added} added, ${result.stats.unmatched} unmatched` +
+      (lowN ? `; ${lowN} low-support coin(s) flagged` : "") + "."
+    );
     selectScene(state.selectedScene);
     await refreshFromServer();
     if (scene.stems.includes(state.stem)) await loadImage(state.index);
@@ -907,6 +1024,7 @@ window.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     state.selected = -1;
     setAddMode(false);
+    setRoughMode(false);
     updateDenomBar();
     render();
   }

@@ -611,7 +611,12 @@ homography and projections are exact under downscaling (scale cancels).
 - `POST /api/scenes/{id}/analyze` → **start** a background analysis job; returns
   `{ job_id, scene_id, total }` immediately. The job detects + corresponds every
   image, writes the baseline per-stem objects (with ids) to the working labels,
-  and caches the result.
+  and caches the result. Accepts an optional body `{ "rough": { stem: [{cx, cy,
+  r}, ...] } }`; for covered stems the rough set **replaces** the detector's
+  circles and each one is refined to the nearest detection.
+- `GET  /api/scenes/{id}/result` → the cached analysis result for a scene
+  (including `homographies`, per-coin `ellipse`, `coin_support` and
+  `low_support`), so the frontend can restore it after a reload.
 - `GET  /api/jobs/{job_id}` → poll a running analysis job:
   `{ status, done, total, current_stem, stats, result, error }` so the UI can
   show live progress ("analyzed 5/12 images").
@@ -717,3 +722,40 @@ it reads the circles the user has already verified/corrected and only fills in
 radii, and manual additions/deletions are preserved. Propagation no longer
 requires the scene to have been analyzed first (if no coin carries an `id` that
 matches a reference denomination, it is a no-op).
+
+### 11.10 Correspondence refinements (v2.2)
+
+Three capability gaps the user identified were closed in `correspondence.py`.
+
+**1. Homography + projective distortion are now captured and persisted.**
+Previously the reference→view homography `H` was fitted, used for matching, then
+discarded. Now `analyze_scene` stores `H` (9 floats), `ref_scale` and `tgt_scale`
+per stem in `SceneResult.homographies` (identity for the reference). For every
+matched / projected coin it also stores a **projected ellipse**
+(`{cx, cy, a, b, angle}`, from sampling the reference circle and fitting an
+ellipse through `cv2.fitEllipse`) in `CoinView.ellipse`. A coin on a tilted table
+is an ellipse under perspective, so this captures the exact shape to cut out for a
+synthetic dataset. Exposed via `--dump-geometry` on the CLI (writes homographies +
+per-coin ellipses + support) and `GET /api/scenes/{id}/result` for the frontend.
+`SceneResult.to_dict/from_dict` round-trips the new fields.
+
+**2. Cross-view support / low-support flagging.** Each reference coin now carries
+a `coin_support` count (number of views it was verified in, including the
+reference). Coins matched in fewer than `MIN_CONSISTENT_VIEWS` (2) views are
+listed in `low_support` and drawn with a **red dashed ring** in the UI so the
+user can review them. Note: low support is a *warning*, not proof the coin is
+wrong — a real coin that is occluded/missed in the other views also has support 1.
+So the tool flags rather than auto-deletes (consistent with the verify-first
+workflow). The reference-hub model was kept (one reference, every other view maps
+to it).
+
+**3. Rough-annotation refinement.** `analyze_scene` now accepts `rough_labels`
+(`{stem: [{cx, cy, r}, ...]}`). For a covered stem, `_refine_with_rough`
+**replaces** the detector's circles with the rough set: each rough circle snaps to
+the nearest detected circle within `REFINE_SNAP_TOL` of its radius (adopting the
+detection's accurate geometry), and a rough circle with no nearby detection is
+kept as-is so the user can add coins the detector missed. This lets the user give
+approximate coin positions and have analysis refine them, instead of re-running
+detection from scratch. Wired through `POST /api/scenes/{id}/analyze` (`rough`
+body), the CLI `--rough <json>`, and a frontend **Rough** mode (click to place
+approximate positions, drag to set radius, "Clear rough" to reset).

@@ -150,11 +150,23 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         return 1
     scene_stems = scenes[idx]
     reference = args.reference or scene_stems[0]
+
+    # Optional rough annotations: {stem: [{cx, cy, r}, ...]} refine detection.
+    rough_labels = None
+    if args.rough:
+        rough_labels = json.loads(Path(args.rough).read_text())
+        print(f"  rough: { {k: len(v) for k, v in rough_labels.items()} }")
+
     ch = config_hash(detection, color)
-    res = analyze_scene(scene_id, scene_stems, reference, raw, detection, color, ch)
+    res = analyze_scene(
+        scene_id, scene_stems, reference, raw, detection, color, ch,
+        rough_labels=rough_labels,
+    )
     print(f"scene {scene_id}: {len(scene_stems)} images, reference={reference}")
     print(f"  stats: {res.stats}")
     print(f"  low_inlier: {res.low_inlier}")
+    print(f"  low_support: {res.low_support}")
+    print(f"  coin_support: {res.coin_support}")
     for stem in scene_stems:
         sources = [c.source for c in res.views[stem]]
         print(
@@ -162,7 +174,39 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             f"(matched={sources.count('matched')} projected={sources.count('projected')} "
             f"unmatched={sources.count('unmatched')} detected={sources.count('detected')})"
         )
+        if stem in res.homographies:
+            print(f"      homography saved (H={len(res.homographies[stem]['H'])} floats)")
+    if args.dump_geometry:
+        _dump_geometry(res, Path(args.dump_geometry))
     return 0
+
+
+def _dump_geometry(res, out: Path) -> None:
+    """Write the scene's homographies, per-coin ellipses and support to ``out``."""
+    payload = {
+        "scene_id": res.scene_id,
+        "reference": res.reference,
+        "homographies": res.homographies,
+        "coin_support": res.coin_support,
+        "low_support": res.low_support,
+        "views": {
+            stem: [
+                {
+                    "source": v.source,
+                    "cx": v.cx,
+                    "cy": v.cy,
+                    "r": v.r,
+                    "ellipse": v.ellipse,
+                    "similarity": v.similarity,
+                }
+                for v in views
+            ]
+            for stem, views in res.views.items()
+        },
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, indent=2) + "\n")
+    print(f"  geometry dumped to {out}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -204,6 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("--gap", type=float, default=15.0, help="Gap (seconds) to split scenes.")
     p_analyze.add_argument("--reference", help="Reference stem (default: scene's first image).")
     p_analyze.add_argument("--config", help="Optional JSON config overrides.")
+    p_analyze.add_argument("--rough", help="JSON file with rough annotations {stem: [{cx, cy, r}, ...]} to refine detection.")
+    p_analyze.add_argument("--dump-geometry", help="Write homographies / per-coin ellipses / support to this JSON path.")
     p_analyze.set_defaults(func=cmd_analyze)
 
     return parser
