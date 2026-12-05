@@ -107,10 +107,10 @@ runs cross-view correspondence so you only label one image per scene:
    each one snaps to the nearest accurate detection.
 6. If you've already verified some images but want to re-run correspondence on the
    rest (e.g. after correcting a circle position) without re-running detection, use
-   **Re-match** — it re-fits the homography and re-assigns ids/denominations onto
-   the scene's **not-done** images only, snapping each circle to the nearest
-   projected reference coin (within the matching tolerance). Done images and the
-   reference are left untouched.
+   **Re-match** — it re-fits the reference→image transform and re-assigns
+   ids/denominations onto the scene's **not-done** images only, snapping each
+   circle to the nearest projected reference coin (within the matching
+   tolerance). Done images and the reference are left untouched.
 7. **Mark done** each verified image; export only includes done images.
 
 ### Keyboard shortcuts
@@ -202,12 +202,16 @@ uv run python -m app.cli rematch <scene-index> \
     [--gap 15.0] [--reference <stem>] [--config cfg.json] [--snap-tol-frac 0.45]
 ```
 
-Re-runs cross-view correspondence **without re-detecting coins**: it fits each
-not-done image's homography to the reference (SIFT + RANSAC) and re-assigns
-reference ids/denominations onto the image's existing circles, snapping each to
-the nearest projected reference coin within `--snap-tol-frac` (default: the
-matching tolerance) of the projected radius. Done images and the reference are
-skipped. Circles that already carry a denomination are preserved.
+Re-runs cross-view correspondence **without re-detecting coins**. Instead of
+matching image features (SIFT), it uses the **known circle positions** to align
+each not-done image to the reference: an initial similarity (scale from the
+median radius ratio, translation from the centroids — assuming no rotation), a
+greedy nearest-neighbour match, then a RANSAC homography to capture the small
+perspective difference. Each reference coin is then projected and snapped to the
+nearest existing circle within `--snap-tol-frac` (default: the matching
+tolerance) of the projected radius. Done images and the reference are skipped.
+On a not-done image the assigned id/denomination is **overwritten** from the
+reference, correcting stale or wrong assignments from an earlier pass.
 
 ---
 

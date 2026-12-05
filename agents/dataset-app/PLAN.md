@@ -766,16 +766,21 @@ Three follow-up refinements on top of v2.2.
 
 **1. Re-match without re-detection.** `rematch_scene` / `rematch_views` re-run
 cross-view correspondence on a scene's **not-done** images **without detecting
-coins** (SIFT + RANSAC homography only). For each reference coin that carries an
-`id` and a `denom`, it projects the reference center into the target via `H` and
-snaps it to the nearest existing circle within `snap_tol_frac` of the projected
-radius, verifying by appearance (`APPEARANCE_MIN`) so a moved circle is matched to
-the right reference coin. Circles that already carry a denomination are left
-untouched; circles with no nearby reference coin are left as-is. This is the
-"the circle may have been moved slightly, but only by this factor" behavior the
-user asked for. Wired through `POST /api/scenes/{id}/rematch` (background job, body
-`{snap_tol_frac}` optional), the CLI `rematch <scene_id> [--reference ...]
-[--snap-tol-frac ...]`, and a frontend **Re-match** button.
+coins**. Instead of matching image features (SIFT), it aligns the **known circle
+positions**: an initial similarity (scale from the median radius ratio,
+translation from the centroids — assuming no rotation), a greedy
+nearest-neighbour match, then a RANSAC homography to capture the small
+perspective difference between the photos. Each reference coin that carries an
+`id` and a `denom` is then projected through `H` and snapped to the nearest
+existing circle within `snap_tol_frac` of the projected radius. On a not-done
+image the assigned id/denomination is **overwritten** from the reference,
+correcting stale or wrong assignments from an earlier pass; circles with no
+nearby reference coin are left as-is. This removes the appearance gate
+(`APPEARANCE_MIN`) that was rejecting matches on views that differ more from the
+reference (the "Re-match does nothing" case). Wired through
+`POST /api/scenes/{id}/rematch` (background job, body `{snap_tol_frac}` optional),
+the CLI `rematch <scene_id> [--reference ...] [--snap-tol-frac ...]`, and a
+frontend **Re-match** button.
 
 **2. Un-mark an image as done.** `POST /api/images/{stem}/done` now accepts a body
 `{"done": false}` to clear the flag; `true` (or no body) marks it done. The

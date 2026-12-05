@@ -144,14 +144,6 @@ def _detect_stem(
     return path, rgb, dets
 
 
-def _load_rgb_stem(stem: str, image_dir: Path) -> np.ndarray:
-    """Load one stem's RGB image without running detection (used for matching)."""
-    path = _find_image(image_dir, stem)
-    if path is None:
-        raise FileNotFoundError(f"no image with stem '{stem}' in {image_dir}")
-    return load_rgb(path)
-
-
 def _refine_with_rough(
     rgb: np.ndarray,
     rough: list[dict],
@@ -727,27 +719,93 @@ def propagate_denoms(
 # --------------------------------------------------------------------------- #
 
 
-def rematch_views(
+def _apply_homography(H: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """Apply a 3x3 homography ``H`` to an ``Nx2`` point array (pixel coords)."""
+    pts = np.asarray(pts, dtype=np.float64)
+    q = H @ np.c_[pts, np.ones(len(pts))].T
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = q[:2] / q[2]
+    return out.T
+
+
+def _greedy_match(src_pts: np.ndarray, dst_pts: np.ndarray) -> list[tuple[int, int]]:
+    """Nearest-neighbour, one-to-one assignment of ``src_pts`` -> ``dst_pts``.
+
+    No distance threshold — used only to seed the transform fit. Returns a list
+    of ``(src_idx, dst_idx)`` pairs.
+    """
+    used: set[int] = set()
+    pairs: list[tuple[int, int]] = []
+    for i, p in enumerate(src_pts):
+        d = np.hypot(dst_pts[:, 0] - p[0], dst_pts[:, 1] - p[1])
+        for j in np.argsort(d):
+            if j not in used:
+                used.add(j)
+                pairs.append((i, int(j)))
+                break
+    return pairs
+
+
+def _estimate_view_homography(
+    ref_pts: np.ndarray,
+    ref_radii: np.ndarray,
+    tgt_pts: np.ndarray,
+    tgt_radii: np.ndarray,
+) -> tuple[np.ndarray | None, int]:
+    """Estimate a reference→target projective transform from two point sets.
+
+    Unlike SIFT-based correspondence this uses the **known** coin positions: we
+    assume the same layout with no rotation, so an initial similarity (scale from
+    the median radius ratio + translation from the centroids) already aligns the
+    views closely. Greedy nearest-neighbour matching then gives correspondences,
+    and a RANSAC homography (``cv2.findHomography``) refines it to capture the
+    small perspective difference between the photos.
+
+    Returns ``(H, inliers)``; ``H`` is ``None`` when fewer than 4 point
+    correspondences could be established.
+    """
+    if len(ref_pts) < 4 or len(tgt_pts) < 4:
+        return None, 0
+    scale = float(np.median(tgt_radii / np.maximum(ref_radii, 1e-6)))
+    t = tgt_pts.mean(0) - scale * ref_pts.mean(0)
+    H = np.array([[scale, 0.0, t[0]], [0.0, scale, t[1]], [0.0, 0.0, 1.0]], dtype=np.float64)
+    for _ in range(3):
+        mapped = _apply_homography(H, ref_pts)
+        pairs = _greedy_match(mapped, tgt_pts)
+        if len(pairs) < 4:
+            return None, len(pairs)
+        src = ref_pts[[i for i, _ in pairs]].astype(np.float32).reshape(-1, 1, 2)
+        dst = tgt_pts[[j for _, j in pairs]].astype(np.float32).reshape(-1, 1, 2)
+        H2, mask = cv2.findHomography(src, dst, cv2.RANSAC, 8.0)
+        if H2 is None:
+            return None, 0
+        H = H2
+    # Final projection to count how many reference coins land on a target circle.
+    mapped = _apply_homography(H, ref_pts)
+    return H, len(_greedy_match(mapped, tgt_pts))
+
+
+def _projected_radius_under(H: np.ndarray, cx: float, cy: float, r: float) -> float:
+    """Radius of a reference coin projected through ``H`` (pixel space)."""
+    p1 = _apply_homography(H, np.array([[cx, cy]]))[0]
+    p2 = _apply_homography(H, np.array([[cx + r, cy]]))[0]
+    return float(np.hypot(p2[0] - p1[0], p2[1] - p1[1]))
+
+
+def _assign_ids(
     reference_dets: list[Detection],
     target_dets: list[Detection],
-    target_rgb: np.ndarray,
-    ref_rgb: np.ndarray,
     H: np.ndarray,
-    ref_scale: float,
-    tgt_scale: float,
-    snap_tol_frac: float | None = None,
+    snap_tol_frac: float,
 ) -> tuple[list[Detection], int]:
-    """Re-assign reference ids/denominations to an image's existing circles.
+    """Project reference coins through ``H`` and snap them onto target circles.
 
-    This does **not** detect coins. For each reference coin that carries an
-    ``id`` and a ``denom``, project its center into the target via ``H`` and
-    snap it to the nearest existing circle within ``snap_tol_frac`` of the
-    projected radius, verifying by appearance (so a moved circle is matched to
-    the correct reference coin). The matched circle's ``id``/``denom``/``group``
-    are set from the reference coin.
-
-    Circles that already carry a denomination are left untouched (preserving the
-    user's work), and circles with no nearby reference coin are also left as-is.
+    For each reference coin that carries an ``id`` and a ``denom``, its center is
+    projected into the target and snapped to the nearest existing circle within
+    ``snap_tol_frac`` of the projected radius. The matched circle's ``id`` /
+    ``denom`` / ``group`` are (over)written from the reference coin — this is a
+    re-match, so on a not-done image stale or wrong assignments from an earlier
+    pass are corrected. Circles with no nearby reference coin are left as-is.
     Returns ``(updated_detections, num_assigned)``.
     """
     snap = MATCH_TOLERANCE_FRAC if snap_tol_frac is None else snap_tol_frac
@@ -757,13 +815,13 @@ def rematch_views(
     for rd in reference_dets:
         if rd.id is None or rd.denom is None:
             continue
-        px, py = _project(H, rd.cx, rd.cy, ref_scale, tgt_scale)
-        pr = _projected_radius_safe(H, rd.cx, rd.cy, rd.r, ref_scale, tgt_scale)
+        px, py = _apply_homography(H, np.array([[rd.cx, rd.cy]]))[0]
+        pr = max(MIN_PROJECTED_RADIUS_FRAC * rd.r, _projected_radius_under(H, rd.cx, rd.cy, rd.r))
         tol = snap * pr
         best: int | None = None
         best_dist = float("inf")
         for di, det in enumerate(out):
-            if di in used or det.denom is not None:
+            if di in used:
                 continue
             dist = float(np.hypot(det.cx - px, det.cy - py))
             if dist <= tol and dist < best_dist:
@@ -771,12 +829,6 @@ def rematch_views(
         if best is None:
             continue
         td = out[best]
-        sim = _appearance_similarity(
-            _crop_descriptor(ref_rgb, rd.cx, rd.cy, rd.r),
-            _crop_descriptor(target_rgb, td.cx, td.cy, td.r),
-        )
-        if sim < APPEARANCE_MIN:
-            continue
         used.add(best)
         out[best] = Detection(
             cx=td.cx,
@@ -792,14 +844,37 @@ def rematch_views(
     return out, updated
 
 
+def rematch_views(
+    reference_dets: list[Detection],
+    target_dets: list[Detection],
+    snap_tol_frac: float | None = None,
+) -> tuple[list[Detection], int]:
+    """Re-assign reference ids/denominations to an image's existing circles.
+
+    Uses the known circle positions to fit the reference→target transform (no
+    coin re-detection, no image features): an initial similarity + greedy match +
+    RANSAC homography, then each reference coin is projected and snapped to the
+    nearest target circle within ``snap_tol_frac`` of the projected radius.
+
+    Returns ``(updated_detections, num_assigned)``.
+    """
+    out: list[Detection] = list(target_dets)
+    if not reference_dets or not out:
+        return out, 0
+    ref_pts = np.array([[d.cx, d.cy] for d in reference_dets])
+    ref_radii = np.array([d.r for d in reference_dets])
+    tgt_pts = np.array([[d.cx, d.cy] for d in out])
+    tgt_radii = np.array([d.r for d in out])
+    H, _ = _estimate_view_homography(ref_pts, ref_radii, tgt_pts, tgt_radii)
+    if H is None:
+        return out, 0
+    return _assign_ids(reference_dets, out, H, snap_tol_frac)
+
+
 def rematch_scene(
     scene_id: str,
     stems: list[str],
     reference: str,
-    image_dir: Path,
-    detection: DetectionConfig,
-    color: ColorConfig,
-    config_hash: str,
     labels_by_stem: dict[str, list[Detection]],
     done_stems: set[str] | None = None,
     snap_tol_frac: float | None = None,
@@ -807,21 +882,20 @@ def rematch_scene(
 ) -> tuple[dict[str, list[Detection]], int, int]:
     """Re-run correspondence matching on non-done images **without re-detecting**.
 
-    For each stem that is not the reference and is not marked done, this loads
-    the image's current circles, fits the reference→stem homography (SIFT +
-    RANSAC — no coin detection), and re-assigns reference ids/denominations onto
-    the existing circles via :func:`rematch_views`. Circles may have been moved
-    slightly; they are snapped to the nearest projected reference coin within
-    ``snap_tol_frac`` of the projected radius.
+    For each stem that is not the reference and is not marked done, this fits the
+    reference→stem transform from the **known circle positions** (no SIFT, no
+    image loading) and re-assigns reference ids/denominations onto the existing
+    circles via :func:`rematch_views`. Circles may have been moved slightly; they
+    are snapped to the nearest projected reference coin within ``snap_tol_frac``
+    of the projected radius. On a not-done image stale assignments are corrected.
 
     The reference stem and done stems are returned unchanged. Returns
     ``(updated_labels, num_assigned, num_skipped)`` where ``num_skipped`` counts
-    stems whose homography could not be fitted.
+    stems that had circles but could not be assigned any reference coin (no
+    transform could be fitted, or no circle fell within snapping tolerance).
     """
     if reference not in labels_by_stem:
         raise ValueError(f"reference '{reference}' has no working labels")
-    ref_rgb = _load_rgb_stem(reference, image_dir)
-    ref_gray, ref_scale = _gray_small(ref_rgb)
     reference_dets = labels_by_stem[reference]
     done_stems = set(done_stems or ())
     out: dict[str, list[Detection]] = {stem: list(dets) for stem, dets in labels_by_stem.items()}
@@ -831,19 +905,12 @@ def rematch_scene(
     matched = 0
     skipped = 0
     for stem in targets:
-        rgb = _load_rgb_stem(stem, image_dir)
-        tgt_gray, tgt_scale = _gray_small(rgb)
-        H, inliers = _homography(ref_gray, tgt_gray)
+        tgt = out[stem]
         processed += 1
-        if H is None:
-            skipped += 1
-            if on_progress:
-                on_progress(processed, total, stem)
-            continue
-        new_dets, n = rematch_views(
-            reference_dets, out[stem], rgb, ref_rgb, H, ref_scale, tgt_scale, snap_tol_frac
-        )
+        new_dets, n = rematch_views(reference_dets, tgt, snap_tol_frac)
         out[stem] = new_dets
+        if n == 0 and tgt:
+            skipped += 1
         matched += n
         if on_progress:
             on_progress(processed, total, stem)

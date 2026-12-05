@@ -509,16 +509,14 @@ def rematch_endpoint(scene_id: str, payload: RematchIn | None = None) -> JSONRes
     """Re-run correspondence matching on the scene's **not-done** images without
     re-detecting coins.
 
-    Reads each image's current circles, fits the reference→image homography
-    (SIFT + RANSAC) and re-assigns reference ids/denominations onto the existing
-    circles, snapping to the nearest projected reference coin within
-    ``snap_tol_frac`` of the projected radius (default: the analysis matching
-    tolerance). Runs as a background job (``GET /api/jobs/{job_id}``) and writes
-    the updated labels back.
+    Uses each image's **known circle positions** to fit the reference→image
+    transform (no SIFT, no image features) and re-assigns reference
+    ids/denominations onto the existing circles, snapping to the nearest projected
+    reference coin within ``snap_tol_frac`` of the projected radius (default: the
+    analysis matching tolerance). Runs as a background job
+    (``GET /api/jobs/{job_id}``) and writes the updated labels back.
     """
     scene = _find_scene(scene_id)
-    detection, color = _load_configs()
-    cfg_hash = config_hash(detection, color)
     snap_tol_frac = payload.snap_tol_frac if payload and payload.snap_tol_frac is not None else None
 
     labels_by_stem: dict[str, list[Detection]] = {}
@@ -552,10 +550,6 @@ def rematch_endpoint(scene_id: str, payload: RematchIn | None = None) -> JSONRes
                 scene_id,
                 scene["stems"],
                 scene["reference"],
-                RAW_IMAGES,
-                detection,
-                color,
-                cfg_hash,
                 labels_by_stem,
                 done_stems=done_stems,
                 snap_tol_frac=snap_tol_frac if snap_tol_frac is not None else MATCH_TOLERANCE_FRAC,
