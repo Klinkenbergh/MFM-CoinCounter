@@ -1,0 +1,22 @@
+[project]
+name = "huggingface-backboneapi"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Jojo-me", email = "jojo.rw14@gmail.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "albumentations>=2.0.8",
+    "datasets>=5.2.0",
+    "trackio>=0.46.0",
+    "transformers>=5.26.0",
+]
+
+[project.scripts]
+huggingface-backboneapi = "huggingface_backboneapi:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
