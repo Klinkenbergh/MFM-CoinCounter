@@ -123,6 +123,7 @@ class UnifiedCoinDataset(Dataset):
         self.synthetic_prob = synthetic_prob
         self.synthetic_ratio = synthetic_ratio
         self.synthetic = None
+        self.seed = seed
         self._rng = random.Random(seed)
 
         roots = _as_list(root)

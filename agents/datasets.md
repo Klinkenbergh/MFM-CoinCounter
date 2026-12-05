@@ -287,6 +287,10 @@ fraction of each epoch (the epoch stays the same size), while `--synthetic-ratio
 For a small real dataset, `--synthetic-ratio` is usually preferable. Validation
 always uses clean real data (no augmentation or synthetic samples).
 
+Generating synthetic images is CPU-bound, so use `--num-workers N` (e.g. `4–8`)
+so the data pipeline runs in parallel with the GPU; otherwise the GPU often idles
+waiting for batches.
+
 See `AugmentationConfig` / `SyntheticConfig` for the full field list; every field
 can be set via a `--aug-*` / `--synthetic-*` CLI flag (see
 [`cli.md`](cli.md)).

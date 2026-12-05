@@ -60,6 +60,7 @@ Options:
 | `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. With `--backbone`, defaults to that variant's `model.safetensors`. |
 | `--img-size N` | `224` | Input resolution. |
 | `--batch-size N` | `16` | Batch size. |
+| `--num-workers N` | auto (`min(8, cpus-2)`) | DataLoader worker processes for parallel data/synthetic generation. `0` disables multiprocessing. Use several when training with synthetic images — the CPU data pipeline (not the GPU) is often the bottleneck. |
 | `--epochs N` | `1` | Number of epochs (for `--resume`, the checkpoint's plan). |
 | `--lr X` | `1e-3` | Learning rate (head). |
 | `--val-split X` | `0.2` | Validation fraction (of the non-test pool, at the image level). |

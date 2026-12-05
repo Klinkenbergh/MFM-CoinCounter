@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import os
+import random
 import sys
 from pathlib import Path
 
@@ -215,11 +217,48 @@ def _build_dataset(
     return factory(dataset_roots, **kwargs)
 
 
+def _worker_init_fn(worker_id: int) -> None:
+    """Seed a DataLoader worker's RNGs deterministically.
+
+    The unified dataset draws synthetic-image and augmentation randomness from a
+    single ``random.Random(seed)``. With multiple workers each worker forks from
+    the *same* RNG state, so without this they would all generate identical
+    synthetic samples. Re-seeding per worker id gives each worker an independent
+    stream (no duplicates within an epoch), while keeping the base seed
+    meaningful for reproducibility.
+    """
+    info = torch.utils.data.get_worker_info()
+    ds = info.dataset
+    base = getattr(ds, "seed", 0)
+    # A per-worker offset keeps streams distinct; +1 so worker 0 differs from the
+    # single-process (num_workers=0) stream, which uses the raw seed.
+    ds._rng = random.Random(base + worker_id + 1)
+
+
+def _num_workers_from_args(args) -> int:
+    """Resolve the DataLoader worker count from ``--num-workers`` (or auto)."""
+    if args.num_workers is not None:
+        return max(0, int(args.num_workers))
+    cpus = os.cpu_count() or 1
+    return max(0, min(8, cpus - 2))
+
+
+def _make_loader(dataset, batch_size: int, shuffle: bool, num_workers: int) -> DataLoader:
+    """Build a DataLoader, wiring per-worker RNG seeding when multiprocessing."""
+    kwargs = dict(batch_size=batch_size, shuffle=shuffle, num_workers=num_workers)
+    if num_workers > 0:
+        kwargs["worker_init_fn"] = _worker_init_fn
+        kwargs["persistent_workers"] = True
+        kwargs["prefetch_factor"] = 2
+    return DataLoader(dataset, **kwargs)
+
+
 def _make_train_val_loaders(
     dataset_name: str,
     dataset_roots,
     transform,
     config: TrainConfig,
+    num_workers: int,
 ) -> tuple[DataLoader, DataLoader, int, int]:
     """Build train/val DataLoaders from a (possibly combined) dataset.
 
@@ -235,8 +274,9 @@ def _make_train_val_loaders(
     val_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "val", for_eval=True)
     if len(train_ds) + len(val_ds) == 0:
         raise RuntimeError(f"No samples found in {dataset_roots}")
-    train_loader = DataLoader(train_ds, batch_size=config.batch_size, shuffle=True, num_workers=0)
-    val_loader = DataLoader(val_ds, batch_size=config.batch_size, shuffle=False, num_workers=0)
+    train_loader = _make_loader(train_ds, config.batch_size, shuffle=True, num_workers=num_workers)
+    # Validation is small and clean; no worker seeding needed (no synthetic).
+    val_loader = _make_loader(val_ds, config.batch_size, shuffle=False, num_workers=num_workers)
     return train_loader, val_loader, len(train_ds), len(val_ds)
 
 
@@ -247,6 +287,7 @@ def _make_eval_loader(
     config: TrainConfig,
     split: str | None,
     test: bool,
+    num_workers: int,
 ) -> tuple[DataLoader, int]:
     """Build a DataLoader for evaluation.
 
@@ -260,7 +301,7 @@ def _make_eval_loader(
     eval_ds = _build_dataset(dataset_name, dataset_roots, transform, config, split_name, for_eval=True)
     if len(eval_ds) == 0:
         raise RuntimeError(f"No samples found in {dataset_roots}")
-    loader = DataLoader(eval_ds, batch_size=config.batch_size, shuffle=False, num_workers=0)
+    loader = _make_loader(eval_ds, config.batch_size, shuffle=False, num_workers=num_workers)
     return loader, len(eval_ds)
 
 
@@ -308,6 +349,7 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--backbone", type=str, default=None, help="Backbone variant (e.g. dinov3-vits16 / dinov3-vitb16 / dinov3-vitl16). Default: the model's default backbone.")
     parser.add_argument("--img-size", type=int, default=None, help="Input resolution (default: 224).")
     parser.add_argument("--batch-size", type=int, default=None, help="Batch size (default: 16).")
+    parser.add_argument("--num-workers", type=int, default=None, help="DataLoader worker processes for parallel data/synthetic generation (default: auto, min(8, cpus-2)). 0 disables multiprocessing.")
     parser.add_argument("--limit", type=int, default=None, help="Cap the number of samples (quick tests).")
     parser.add_argument("--val-split", type=float, default=None, help="Validation fraction (default: 0.2).")
     parser.add_argument("--test-split", type=float, default=None, help="Test fraction held out from the raw dataset (default: 0.2).")
@@ -445,14 +487,18 @@ def _cmd_train(args, model_name: str) -> int:
         start_epoch = 1
 
     dataset_name = _dataset_kind(model_name, args.dataset_name)
+    num_workers = _num_workers_from_args(args)
     train_loader, val_loader, n_train, n_val = _make_train_val_loaders(
         dataset_name,
         config.dataset,
         _task_transform(model_name, config.img_size),
         config,
+        num_workers,
     )
     print(f"[data] {n_train + n_val} samples from {_fmt_roots(config.dataset)} ({dataset_name})")
     print(f"[data] train: {n_train} | val: {n_val}")
+    if num_workers > 0:
+        print(f"[data] num_workers: {num_workers}")
 
     if config.epochs < start_epoch:
         print(f"[train] already trained through epoch {config.epochs}; nothing to do.")
@@ -509,6 +555,7 @@ def _cmd_eval(args, model_name: str) -> int:
         config,
         args.split,
         args.test,
+        _num_workers_from_args(args),
     )
 
     metric_key = _metric_label(model_name)
