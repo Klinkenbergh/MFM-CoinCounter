@@ -19,13 +19,33 @@ void main() {
       switch (call.method) {
         case 'availableBackends':
           return <Object?>['cpu', 'gpu'];
+        case 'availableModels':
+          return <Object?>[
+            <Object?, Object?>{
+              'id': 'base',
+              'name': 'DINOv3-S (deployed)',
+              'backbone': 'dinov3-vits16',
+              'valAcc': 0.95,
+              'preprocess': 'squash',
+              'inputSize': 160,
+              'training': <Object?, Object?>{
+                'img_size': 160,
+                'epochs': 10,
+                'synthetic_enabled': false,
+                'synthetic_ratio': 0.0,
+                'dynamic_img_size': false,
+              },
+            },
+          ];
         case 'init':
           return <Object?, Object?>{
             'ok': true,
             'backend': 'cpu',
+            'model': 'base',
             'input': 'input',
             'output': 'logits',
             'inputSize': 160,
+            'preprocess': 'squash',
           };
         case 'infer':
           return <Object?, Object?>{

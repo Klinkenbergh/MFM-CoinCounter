@@ -4,7 +4,7 @@
 Pipeline (all local, no cloud):
 
     PyTorch model (frozen DINOv3 backbone + linear head)
-        -> ONNX  (torch.onnx.export, CLS-token path, [1,3,160,160])
+        -> ONNX  (torch.onnx.export, CLS-token path, [1,3,H,W])
         -> parity check  (onnxruntime CPU vs PyTorch on real crops)
         -> optional fp16 / int8 quantization for size + speed on-device
 
@@ -57,7 +57,12 @@ def build_model_from_checkpoint(checkpoint_path: Path, device: torch.device):
 # --------------------------------------------------------------------------- #
 # ONNX export
 # --------------------------------------------------------------------------- #
-def export_onnx(model: torch.nn.Module, onnx_path: Path, img_size: int, batch: int) -> None:
+def export_onnx(
+    model: torch.nn.Module,
+    onnx_path: Path,
+    img_size: int,
+    batch: int,
+) -> None:
     """Export the model to ONNX with a fixed ``[batch,3,img_size,img_size]`` input.
 
     The weights are inlined into a single ``.onnx`` file (no external ``.data``

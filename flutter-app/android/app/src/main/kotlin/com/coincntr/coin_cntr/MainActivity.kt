@@ -16,34 +16,70 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayInputStream
 import java.nio.FloatBuffer
+import kotlin.math.max
+import kotlin.math.roundToInt
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Native inference module backing the `coin_infer` MethodChannel.
  *
- * Loads a single bundled `model.onnx` (dino-single, ViT-S/16) via ONNX Runtime and
- * runs it on the CPU (XNNPACK) or GPU (NNAPI delegate). Preprocessing matches the
- * training pipeline exactly: resize the crop to 160x160 bilinear, then apply the
- * ImageNet mean/std normalization, feeding a `[1,3,160,160]` float tensor.
+ * Loads a bundled ONNX model (under `assets/models/<id>/model.onnx`, selected by
+ * the `models/models.json` registry) via ONNX Runtime and runs it on the CPU
+ * (XNNPACK) or GPU (NNAPI delegate). Each model declares its own **fixed** input
+ * size and preprocessing mode (see `models/models.json`):
+ *
+ * * `squash`     — resize the crop to `size x size` bilinear (the old fixed-size
+ *   runs). Training used a plain square `Resize`, distorting the aspect ratio.
+ * * `aspect_pad` — scale so the longer side = `size`, center, then edge-pad the
+ *   shorter side by replicating border pixels (the aspect-preserving runs).
+ *
+ * Both paths then apply the ImageNet mean/std normalization and feed a
+ * `[1,3,size,size]` float tensor.
  */
 class MainActivity : FlutterActivity() {
 
     private val channelName = "coin_infer"
-    private val modelName = "model.onnx"
-    private val imgSize = 160
+    private val registryPath = "models/models.json"
 
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
     private var session: OrtSession? = null
     private var inputName = "input"
     private var outputName = "logits"
 
+    // Active model state (set on init).
+    private var activeInputSize = 160
+    private var activePreprocess = "squash"
+
+    // Model registry (parsed from models/models.json).
+    private var models: List<ModelSpec> = emptyList()
+    private var defaultModel = "base"
+
+    /** A single shipped model's metadata from the registry. */
+    private data class ModelSpec(
+        val id: String,
+        val name: String,
+        val asset: String,
+        val backbone: String,
+        val valAcc: Double,
+        val preprocess: String,
+        val inputSize: Int,
+        val training: Map<String, Any?>,
+    )
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "init" -> init(call.argument<String>("backend") ?: "cpu", result)
+                    "init" -> init(
+                        call.argument<String>("backend") ?: "cpu",
+                        call.argument<String>("model"),
+                        result,
+                    )
                     "infer" -> infer(call.argument<ByteArray>("bytes"), result)
                     "availableBackends" -> result.success(listOf("cpu", "gpu"))
+                    "availableModels" -> result.success(availableModels())
                     "dispose" -> {
                         closeSession()
                         result.success(null)
@@ -53,9 +89,53 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    // ---------------------------------------------------------- model registry
+    private fun loadRegistry() {
+        if (models.isNotEmpty()) return
+        val text = assets.open(registryPath).use { it.readBytes().toString(Charsets.UTF_8) }
+        val root = JSONObject(text)
+        defaultModel = root.optString("default_model", "base")
+        val arr = root.optJSONArray("models") ?: JSONArray()
+        models = (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val training = o.optJSONObject("training")?.let { t ->
+                t.keys().asSequence().toList().associateWith { t.opt(it) }
+            } ?: emptyMap()
+            ModelSpec(
+                id = o.getString("id"),
+                name = o.getString("name"),
+                asset = o.getString("asset"),
+                backbone = o.optString("backbone", ""),
+                valAcc = o.optDouble("val_acc", 0.0),
+                preprocess = o.optString("preprocess", "squash"),
+                inputSize = o.optInt("input_size", 160),
+                training = training,
+            )
+        }
+    }
+
+    private fun availableModels(): List<Map<String, Any?>> {
+        loadRegistry()
+        return models.map { m ->
+            mapOf(
+                "id" to m.id,
+                "name" to m.name,
+                "backbone" to m.backbone,
+                "valAcc" to m.valAcc,
+                "preprocess" to m.preprocess,
+                "inputSize" to m.inputSize,
+                "training" to m.training,
+            )
+        }
+    }
+
     // ------------------------------------------------------------------ init
-    private fun init(backend: String, result: MethodChannel.Result) {
+    private fun init(backend: String, modelId: String?, result: MethodChannel.Result) {
         try {
+            loadRegistry()
+            val spec = models.firstOrNull { it.id == modelId } ?: models.firstOrNull { it.id == defaultModel }
+                ?: error("No model configured")
+
             closeSession()
             val opts = OrtSession.SessionOptions()
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
@@ -85,20 +165,24 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-            val modelBytes = assets.open(modelName).use { it.readBytes() }
+            val modelBytes = assets.open(spec.asset).use { it.readBytes() }
             session = env.createSession(modelBytes, opts)
 
             val s = session!!
             inputName = s.inputNames.first()
             outputName = s.outputNames.first()
+            activeInputSize = spec.inputSize
+            activePreprocess = spec.preprocess
 
             result.success(
                 mapOf(
                     "ok" to true,
                     "backend" to active,
+                    "model" to spec.id,
                     "input" to inputName,
                     "output" to outputName,
-                    "inputSize" to imgSize,
+                    "inputSize" to activeInputSize,
+                    "preprocess" to activePreprocess,
                 )
             )
         } catch (e: Exception) {
@@ -134,7 +218,7 @@ class MainActivity : FlutterActivity() {
             val preprocessMs = (t1 - t0) / 1_000_000.0
 
             inputTensor = OnnxTensor.createTensor(
-                env, input, longArrayOf(1, 3, imgSize.toLong(), imgSize.toLong())
+                env, input, longArrayOf(1, 3, activeInputSize.toLong(), activeInputSize.toLong())
             )
 
             val t2 = SystemClock.elapsedRealtimeNanos()
@@ -202,16 +286,61 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Resize to 160x160 bilinear and apply ImageNet normalization, producing a
-     * CHW `[3,160,160]` float buffer that matches the training transform
-     * (Resize((160,160), BILINEAR) -> ToTensor -> Normalize(mean, std)).
+     * Preprocess a crop into a CHW `[3, size, size]` float buffer, matching the
+     * active model's training transform (either squash or aspect_pad), then apply
+     * ImageNet normalization.
      */
     private fun preprocess(bitmap: Bitmap): FloatBuffer {
-        val scaled = Bitmap.createScaledBitmap(bitmap, imgSize, imgSize, true)
-        val n = imgSize * imgSize
-        val pixels = IntArray(n)
-        scaled.getPixels(pixels, 0, imgSize, 0, 0, imgSize, imgSize)
+        val size = activeInputSize
+        return if (activePreprocess == "aspect_pad") {
+            preprocessAspectPad(bitmap, size)
+        } else {
+            preprocessSquash(bitmap, size)
+        }
+    }
 
+    /** Squashing square resize: `Resize((size, size), BILINEAR)` (distorts aspect). */
+    private fun preprocessSquash(bitmap: Bitmap, size: Int): FloatBuffer {
+        val scaled = Bitmap.createScaledBitmap(bitmap, size, size, true)
+        val n = size * size
+        val pixels = IntArray(n)
+        scaled.getPixels(pixels, 0, size, 0, 0, size, size)
+        if (scaled != bitmap) scaled.recycle()
+        return normalize(pixels, size)
+    }
+
+    /**
+     * Aspect-preserving + edge-pad: scale so the longer side = `size`, center the
+     * result, then replicate border pixels to fill the shorter side. Matches
+     * `resize_pad_to_tensor` in the training pipeline.
+     */
+    private fun preprocessAspectPad(bitmap: Bitmap, size: Int): FloatBuffer {
+        val w = bitmap.width
+        val h = bitmap.height
+        val scale = size.toFloat() / max(w, h)
+        val nw = max(1, (w * scale).roundToInt())
+        val nh = max(1, (h * scale).roundToInt())
+        val scaled = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
+        val src = IntArray(nw * nh)
+        scaled.getPixels(src, 0, nw, 0, 0, nw, nh)
+        if (scaled != bitmap) scaled.recycle()
+
+        val left = (size - nw) / 2
+        val top = (size - nh) / 2
+        val out = IntArray(size * size)
+        for (y in 0 until size) {
+            val sy = (y - top).coerceIn(0, nh - 1)
+            for (x in 0 until size) {
+                val sx = (x - left).coerceIn(0, nw - 1)
+                out[y * size + x] = src[sy * nw + sx]
+            }
+        }
+        return normalize(out, size)
+    }
+
+    /** Apply the ImageNet mean/std normalization to a flat pixel buffer. */
+    private fun normalize(pixels: IntArray, size: Int): FloatBuffer {
+        val n = size * size
         val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
         val std = floatArrayOf(0.229f, 0.224f, 0.225f)
         val out = FloatArray(3 * n)
@@ -224,7 +353,6 @@ class MainActivity : FlutterActivity() {
             out[n + i] = (g - mean[1]) / std[1]
             out[2 * n + i] = (b - mean[2]) / std[2]
         }
-        if (scaled != bitmap) scaled.recycle()
         return FloatBuffer.wrap(out)
     }
 }

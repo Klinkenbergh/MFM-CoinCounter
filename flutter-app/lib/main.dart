@@ -48,6 +48,8 @@ class _HomePageState extends State<HomePage> {
 
   List<String> _backends = ['cpu'];
   String _backend = 'cpu';
+  List<ModelInfo> _models = [];
+  String _model = '';
   String? _status;
   bool _busy = false;
 
@@ -63,17 +65,31 @@ class _HomePageState extends State<HomePage> {
   Future<void> _startup() async {
     try {
       final backends = await _inference.availableBackends();
-      final info = await _inference.init('cpu');
+      final models = await _inference.availableModels();
+      final modelId = models.isNotEmpty ? models.first.id : null;
+      final info = await _inference.init(backend: 'cpu', model: modelId);
       if (!mounted) return;
       setState(() {
         _backends = backends;
         _backend = backends.contains('cpu') ? 'cpu' : backends.first;
+        _models = models;
+        _model = modelId ?? '';
         _status = 'Model ready on ${_backendLabel(info['backend'])}';
       });
     } catch (e) {
       if (!mounted) return;
       setState(() => _status = 'Init failed: $e');
     }
+  }
+
+  ModelInfo? get _activeModel {
+    if (_models.isEmpty) return null;
+    return _models.firstWhere((m) => m.id == _model, orElse: () => _models.first);
+  }
+
+  String _modelName() {
+    final m = _activeModel;
+    return m == null ? '…' : m.name;
   }
 
   String _backendLabel(Object? backend) =>
@@ -85,10 +101,27 @@ class _HomePageState extends State<HomePage> {
       _status = 'Loading $backend…';
     });
     try {
-      final info = await _inference.init(backend);
+      final info = await _inference.init(backend: backend, model: _model);
       if (!mounted) return;
       setState(() {
         _status = 'Model ready on ${_backendLabel(info['backend'])}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _status = 'Init failed: $e');
+    }
+  }
+
+  Future<void> _selectModel(String model) async {
+    setState(() {
+      _model = model;
+      _status = 'Loading ${_modelName()}…';
+    });
+    try {
+      final info = await _inference.init(backend: _backend, model: model);
+      if (!mounted) return;
+      setState(() {
+        _status = '${_modelName()} ready on ${_backendLabel(info['backend'])}';
       });
     } catch (e) {
       if (!mounted) return;
@@ -133,7 +166,11 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            _modelSelector(),
+            const SizedBox(height: 16),
             _backendSelector(),
+            const SizedBox(height: 16),
+            _modelInfoCard(),
             const SizedBox(height: 16),
             _imageArea(),
             const SizedBox(height: 16),
@@ -144,6 +181,73 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
+  }
+
+  Widget _modelSelector() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Model', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        if (_models.isEmpty)
+          const Text('Loading models…')
+        else
+          Wrap(
+            spacing: 8,
+            children: _models.map((m) {
+              return ChoiceChip(
+                label: Text(m.name),
+                selected: _model == m.id,
+                onSelected: (_) => _selectModel(m.id),
+              );
+            }).toList(),
+          ),
+      ],
+    );
+  }
+
+  Widget _modelInfoCard() {
+    final m = _activeModel;
+    if (m == null) return const SizedBox.shrink();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(m.name, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              '${m.backbone} · ${m.inputSize}px · '
+              '${(m.valAcc * 100).toStringAsFixed(1)}% val',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            Text(
+              'preprocess: ${m.preprocess}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _trainingSummary(m.training),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _trainingSummary(Map<String, Object?> t) {
+    final dynamicSize = t['dynamic_img_size'] == true;
+    final maxSize = t['max_img_size'];
+    final sizing = dynamicSize
+        ? 'dynamic ${t['img_size']}–${maxSize ?? '?'}'
+        : 'fixed ${t['img_size']}';
+    final synth = (t['synthetic_enabled'] == true)
+        ? ', syn ${t['synthetic_ratio']}'
+        : '';
+    return '$sizing$synth · ${t['epochs'] ?? '?'} epochs · '
+        'lr ${t['lr'] ?? '?'}';
   }
 
   Widget _backendSelector() {

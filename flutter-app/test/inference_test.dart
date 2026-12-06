@@ -34,4 +34,33 @@ void main() {
       expect(r.totalMs, 16.8);
     });
   });
+
+  group('ModelInfo.fromMap', () {
+    test('parses the native model metadata map', () {
+      final m = ModelInfo.fromMap(const <Object?, Object?>{
+        'id': 'syn3',
+        'name': 'DINOv3-S (1:3 synthetic)',
+        'backbone': 'dinov3-vits16',
+        'valAcc': 0.884,
+        'preprocess': 'aspect_pad',
+        'inputSize': 512,
+        'training': <Object?, Object?>{
+          'img_size': 160,
+          'max_img_size': 512,
+          'dynamic_img_size': true,
+          'synthetic_ratio': 3.0,
+          'epochs': 10,
+        },
+      });
+
+      expect(m.id, 'syn3');
+      expect(m.name, 'DINOv3-S (1:3 synthetic)');
+      expect(m.backbone, 'dinov3-vits16');
+      expect(m.valAcc, 0.884);
+      expect(m.preprocess, 'aspect_pad');
+      expect(m.inputSize, 512);
+      expect(m.training['dynamic_img_size'], isTrue);
+      expect(m.training['epochs'], 10);
+    });
+  });
 }

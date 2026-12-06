@@ -38,6 +38,47 @@ class InferenceResult {
   }
 }
 
+/// Metadata for a single bundled model (from `models/models.json`).
+class ModelInfo {
+  const ModelInfo({
+    required this.id,
+    required this.name,
+    required this.backbone,
+    required this.valAcc,
+    required this.preprocess,
+    required this.inputSize,
+    required this.training,
+  });
+
+  final String id;
+  final String name;
+  final String backbone;
+  final double valAcc;
+
+  /// `"squash"` or `"aspect_pad"` — which preprocessing the model was trained
+  /// with (the native module picks the matching path).
+  final String preprocess;
+
+  /// The model's fixed input size (pixels, square).
+  final int inputSize;
+
+  /// Raw training metadata (sizing params, synthetic ratio, epochs, ...).
+  final Map<String, Object?> training;
+
+  factory ModelInfo.fromMap(Map<Object?, Object?> m) {
+    return ModelInfo(
+      id: m['id'] as String,
+      name: m['name'] as String,
+      backbone: (m['backbone'] ?? '') as String,
+      valAcc: (m['valAcc'] as num).toDouble(),
+      preprocess: (m['preprocess'] ?? 'squash') as String,
+      inputSize: (m['inputSize'] as num).toInt(),
+      training: ((m['training'] as Map<Object?, Object?>?) ?? const {})
+          .cast<String, Object?>(),
+    );
+  }
+}
+
 /// Thin wrapper over the `coin_infer` MethodChannel.
 ///
 /// The heavy lifting (model load, preprocessing, inference) runs in the native
@@ -53,10 +94,25 @@ class CoinInference {
     return (list ?? const []).cast<String>();
   }
 
-  /// Load the model with the requested backend. Returns the session info map.
-  Future<Map<Object?, Object?>> init(String backend) async {
-    final res = await _channel
-        .invokeMethod<Map<Object?, Object?>>('init', {'backend': backend});
+  /// The bundled models (metadata only, from `models/models.json`).
+  Future<List<ModelInfo>> availableModels() async {
+    final list = await _channel.invokeMethod<List<Object?>>('availableModels');
+    return (list ?? const [])
+        .map((e) => ModelInfo.fromMap((e as Map).cast<Object?, Object?>()))
+        .toList();
+  }
+
+  /// Load the selected model with the requested backend. Returns session info.
+  ///
+  /// [model] is a model id; when null the native module uses its default.
+  Future<Map<Object?, Object?>> init({
+    required String backend,
+    String? model,
+  }) async {
+    final res = await _channel.invokeMethod<Map<Object?, Object?>>(
+      'init',
+      {'backend': backend, 'model': ?model},
+    );
     return res ?? const {};
   }
 

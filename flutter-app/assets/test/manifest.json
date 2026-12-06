@@ -3,36 +3,42 @@
     "file": "test_0_cls0.jpg",
     "class": 0,
     "reference": 0,
+    "reference_syn3": 0,
     "class_name": "1"
   },
   {
     "file": "test_1_cls1.jpg",
     "class": 1,
     "reference": 1,
+    "reference_syn3": 1,
     "class_name": "2"
   },
   {
     "file": "test_2_cls2.jpg",
     "class": 2,
     "reference": 2,
+    "reference_syn3": 0,
     "class_name": "5"
   },
   {
     "file": "test_3_cls3.jpg",
     "class": 3,
     "reference": 3,
+    "reference_syn3": 3,
     "class_name": "10"
   },
   {
     "file": "test_4_cls4.jpg",
     "class": 4,
     "reference": 4,
+    "reference_syn3": 4,
     "class_name": "20"
   },
   {
     "file": "test_5_cls5.jpg",
     "class": 5,
     "reference": 5,
+    "reference_syn3": 5,
     "class_name": "50"
   }
 ]

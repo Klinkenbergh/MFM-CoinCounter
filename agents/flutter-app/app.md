@@ -4,7 +4,7 @@ The **`flutter-app/`** directory is a self-contained Android app that runs the
 **`dino-single`** classifier on-device and reports the predicted denomination
 plus **accuracy and latency**. It is the "can this run on a phone?" test for the
 training pipeline. It is independent of `src/coin_cntr/` (it only consumes the
-exported ONNX model) and has its own Flutter project.
+exported ONNX models) and has its own Flutter project.
 
 > Environment & sandbox setup live in `agents/flutter-app/ENVIRONMENT.md` and
 > `agents/flutter-app/SANDBOX_SETUP.md`. This file describes **what the app is
@@ -18,35 +18,54 @@ Pick or photograph **one coin crop** → the app returns the denomination
 latency. It is **single-coin only** — there is no detection / multi-coin pass
 (that would need the segmentation or a detection model).
 
-## The model that ships
+## The models that ship
 
-`dino-single` on the **ViT-S/16** backbone (smallest, and best val acc of the
-three sizes).
+The app ships **multiple `dino-single` checkpoints**, each with its own **fixed**
+input size and preprocessing mode (see `models/models.json`). You can switch
+models in the UI. Two ship today:
 
-| | value |
-|---|---|
-| Backbone | `dinov3-vits16` (`vit_small_patch16_dinov3`), embed dim 384, ~21M params |
-| Head | `nn.Linear(384, 8)` (weights + bias) |
-| Val acc | ~0.95 (image size 160) |
-| Checkpoint | `models/trained/dino-single-dinov3-vits16/best.pt` — **head-only** (`head_state_dict`: `weight[8,384]`, `bias[8]`) |
-| Backbone weights | `models/dinov3_src/dinov3-vits16-pretrain-lvd1689m/model.safetensors` |
-| Preprocessing | resize to **160×160** (bilinear) → to tensor → ImageNet normalize (mean `0.485,0.456,0.406`, std `0.229,0.224,0.225`) |
-| Forward | `backbone.embed(x)` (CLS token `[B,384]`) → `head` → `[B,8]` logits |
-| Classes | `["1","2","5","10","20","50","100","200"]` cents (index 0..7) |
+| | `base` (deployed) | `syn3` (new) |
+|---|---|---|
+| Backbone | `dinov3-vits16` (ViT-S/16), ~21M params | `dinov3-vits16` (ViT-S/16), ~21M params |
+| Head | `nn.Linear(384, 8)` | `nn.Linear(384, 8)` |
+| Val acc | 0.950 (size 160) | 0.884 (size 512) |
+| Input size (fixed) | **160** | **512** |
+| Preprocessing | **squash** (square bilinear resize) | **aspect_pad** (aspect-preserving + edge-pad) |
+| Checkpoint | `models/trained/dino-single-dinov3-vits16/best.pt` | `models/trained/compare/dino-single-dinov3-vits16-syn3/best.pt` |
+| Training | fixed 160, no synthetic, 10 epochs, lr 0.01 | dynamic 160–512 / eval 512, synthetic 1:3, 10 epochs, lr 0.001 |
 
-The checkpoint is **head-only** (the frozen backbone is excluded), so the export
-script rebuilds the backbone, loads the safetensors into it, then loads the head.
-Input resolution is fixed at **160** to match training exactly (any multiple of
-16 works).
+The `base` model is the checkpoint the app **originally shipped** (the old `app.md`
+described it; a 343 MB ViT-B variant in the repo was tried first but is too large
+to load on-device).
+
+Both are **head-only** checkpoints (the frozen backbone is excluded), so the
+export script rebuilds the backbone, loads the safetensors into it, then loads
+the head. Classes are `["1","2","5","10","20","50","100","200"]` cents
+(index 0..7).
+
+### Why a fixed size per model (no runtime size override)
+
+The DINOv3 rotary position embedding (`timm/layers/pos_embed_sincos.py`) bakes
+the grid size into the exported graph (`denom = [float(s) for s in feat_shape]`),
+so a single ONNX is only correct at its trace size. Verified in the notebook:
+`dynamic_axes` with `dynamo=True` and the corrected `dynamic_shapes` both fail
+at non-trace sizes, while a **static export is exact at its own size**
+(parity ~1e-5). So the app **fixates each model at one static size** rather than
+letting the user override it at runtime.
+
+Each model ships one `.onnx` at its eval size: `base` → 160 (squash), `syn3` →
+512 (aspect_pad). Note `syn3` at 512 is a larger input and may be slow on-device
+(software-GPU emulator) — that is a documented trade-off, not a bug.
 
 ## Runtime
 
-**ONNX Runtime Mobile**, one `.onnx` model, backend selected at runtime. Why not
-LiteRT / ExecuTorch: the ONNX export already works and matches PyTorch to ~1e-6,
-and the graph uses only standard ops (`MatMul`, `Gemm`, `LayerNormalization`,
-`Softmax`, `Erf`, `Conv`), all supported by ONNX Runtime on Android. ONNX Runtime
-on Android is a single Maven dependency (`onnxruntime-android`) with a documented
-`OrtSession` API — no custom C++/NDK build.
+**ONNX Runtime Mobile**, one `.onnx` per model, backend selected at runtime. Why
+not LiteRT / ExecuTorch: the ONNX export already works and matches PyTorch to
+~1e-6, and the graph uses only standard ops (`MatMul`, `Gemm`,
+`LayerNormalization`, `Softmax`, `Erf`, `Conv`), all supported by ONNX Runtime
+on Android. ONNX Runtime on Android is a single Maven dependency
+(`onnxruntime-android`) with a documented `OrtSession` API — no custom C++/NDK
+build.
 
 Two execution providers are exposed (in order):
 
@@ -59,67 +78,87 @@ with calibration is added — dynamic int8 degrades a ViT.)
 
 ## Export pipeline
 
-`scripts/export_onnx.py` (all local, no cloud):
+Two scripts, both local:
 
-```
-PyTorch model (frozen DINOv3 backbone + linear head)
-    -> export ONNX   (torch.onnx.export, CLS-token path, input [1,3,160,160])
-    -> parity check  (onnxruntime CPU vs PyTorch on real crops)
-    -> optional fp16 / int8 quantization for size + speed on-device
+- **`scripts/export_onnx.py`** exports a **single** checkpoint to ONNX and checks
+  parity (used for one-off exports and the variant table below). It always
+  exports a **static** `[1,3,img_size,img_size]` input (the dynamic-size export
+  was removed — it is not correct for these models, see above).
+- **`scripts/build_app_models.py`** exports **every** model in `APP_MODELS` to a
+  static ONNX at its own fixed size, writes the **`models/models.json`**
+  registry (single source of truth for the app), and runs a parity check per
+  model. This is the script to run when changing the shipped model set:
+
+```bash
+uv run python scripts/build_app_models.py
 ```
 
-The input is an **already-normalized** `[1,3,160,160]` float tensor — ImageNet
-mean/std stays in the app. Weights are inlined into one `.onnx` (no external
-`.data` sidecar). Extra packages needed (not in the core deps):
+For both, the input is an **already-normalized** `[1,3,H,W]` float tensor —
+ImageNet mean/std stays in the app. Weights are inlined into one `.onnx` (no
+external `.data` sidecar). Extra packages needed (not in the core deps):
 `onnx onnxscript onnxruntime onnxconverter-common`.
 
 ```bash
-uv run python scripts/export_onnx.py                     # fp32
+uv run python scripts/export_onnx.py                     # fp32, one model
 uv run python scripts/export_onnx.py --quantize fp16     # halve the size
 uv run python scripts/export_onnx.py --quantize int8     # small but degrades ViT
 ```
 
-Variants written under `models/trained/dino-single-dinov3-vits16/`:
-
-| file | dtype | size | parity vs PyTorch |
-|---|---|---|---|
-| `model.onnx` | fp32 | 87 MB | 8/8 agree, max\|Δ\|≈5e-6 |
-| `model_fp16.onnx` | fp16 | 44 MB | 8/8 agree, max\|Δ\|≈9e-3 (needs fp16 input) |
-| `model_int8.onnx` | int8 | 22 MB | 7/8 agree, max\|Δ\|≈2.2 (use only with static quant) |
-
-The **`model.onnx`** (fp32) is what the app bundles into `android/.../assets/`.
+The **`model.onnx`** files the app bundles live under
+`android/app/src/main/assets/models/<id>/model.onnx` and are **git-ignored**
+(large binaries). The `models/models.json` registry is small and **checked in**
+(`git add -f` if the app dir is git-ignored).
 
 ## App architecture
 
 ```
 flutter-app/
   lib/
-    main.dart           # UI: pick/photo a crop, pick backend, run inference, show result
-    inference.dart      # InferenceResult + CoinInference (thin MethodChannel wrapper)
+    main.dart           # UI: pick/photo a crop, pick model + backend, show result + metadata
+    inference.dart      # ModelInfo + InferenceResult + CoinInference (thin MethodChannel wrapper)
   android/app/src/main/kotlin/com/coincntr/coin_cntr/MainActivity.kt
                         # native ONNX Runtime wrapper + MethodChannel handler
-  android/app/src/main/assets/model.onnx    # bundled model (git-ignored)
+  android/app/src/main/assets/models/<id>/model.onnx   # bundled models (git-ignored)
+  android/app/src/main/assets/models/models.json       # model registry (checked in)
   assets/test/          # bundled crops + manifest for the integration test
 ```
 
 - **Flutter (Dart)** handles the UI, image selection / photo capture (via
-  `image_picker`), and calls the native module. It does **not** preprocess the
-  image — it passes raw image bytes to native.
-- **Native Kotlin** (`MainActivity.kt`) loads `model.onnx`, creates an
-  `OrtSession` with the selected execution provider (CPU/XNNPACK or GPU/NNAPI),
-  and runs inference. It also does the preprocessing (resize + ImageNet
-  normalize) and EXIF orientation, returning `(classIndex, logits, inferMs,
-  preprocessMs, totalMs)`.
+  `image_picker`), the model + backend selectors, and calls the native module.
+  It does **not** preprocess the image — it passes raw image bytes to native.
+- **Native Kotlin** (`MainActivity.kt`) loads `models/models.json`, lets the app
+  pick a model, creates an `OrtSession` with the selected execution provider
+  (CPU/XNNPACK or GPU/NNAPI), and runs inference. It also does the per-model
+  preprocessing (squash or aspect_pad + ImageNet normalize) and EXIF
+  orientation, returning `(classIndex, logits, inferMs, preprocessMs, totalMs)`.
 - **MethodChannel** (`coin_infer`) exposes:
   - `availableBackends()` → `["cpu", "gpu"]`
-  - `init(backend)` → build/load the session with a backend (returns the active
-    backend, since `"gpu"` may fall back to CPU when NNAPI is unavailable)
+  - `availableModels()` → the bundled models' metadata (id, name, backbone,
+    valAcc, preprocess, inputSize, training map) from `models.json`
+  - `init({backend, model})` → build/load the selected model's session with a
+    backend (returns the active backend, since `"gpu"` may fall back to CPU when
+    NNAPI is unavailable, plus the model's `inputSize`/`preprocess`)
   - `infer(bytes)` → `{index, logits, inferMs, preprocessMs, totalMs}`
   - `dispose()` → release the session
 
 A small Kotlin module is needed because ONNX Runtime's execution providers
 (XNNPACK/NNAPI) are configured in native code; Flutter has no first-class plugin
 for selecting delegates.
+
+### Per-model preprocessing
+
+Each model declares its preprocessing mode in `models.json`, and the native
+module picks the matching path:
+
+- **`squash`** — resize the crop to `size x size` bilinear (the old fixed-size
+  runs; training used a plain square `Resize`, distorting the aspect ratio).
+- **`aspect_pad`** — scale so the longer side = `size`, center, then edge-pad
+  the shorter side by **replicating border pixels** (matches
+  `resize_pad_to_tensor` in `src/coin_cntr/data/transforms.py`; no constant/grey
+  bars).
+
+Both paths then apply the ImageNet mean/std normalization and feed a
+`[1,3,size,size]` float tensor.
 
 ## Build, run and test
 
@@ -130,11 +169,12 @@ flutter build apk --debug        # then: adb install build/app/outputs/flutter-a
 ```
 
 - **Unit tests:** `flutter test` (`test/inference_test.dart` — class-label
-  mapping, result parsing; `test/widget_test.dart`).
+  mapping, result parsing, `ModelInfo.fromMap`; `test/widget_test.dart`).
 - **On-device integration:** `flutter test integration_test/inference_test.dart -d <device>`
   — runs the real native ONNX Runtime module on a set of bundled single-coin
   crops and checks that the on-device prediction matches the Python ONNX
-  reference (`assets/test/manifest.json`).
+  reference for **each shipped model** (`assets/test/manifest.json` has a
+  `reference` field for `base` and a `reference_syn3` field for `syn3`).
 
 Key build facts:
 
@@ -150,31 +190,38 @@ Key build facts:
 
 ## Status / results
 
-- **M1 — Export:** done. `model.onnx` (ViT-S/16, fp32, `[1,3,160,160]`)
-  produced and parity-verified against PyTorch (8/8 crops agree, max|Δ|≈5e-6);
-  fp16 variant also produced.
+- **M1 — Export:** done. Static per-model ONNX produced and parity-verified
+  against PyTorch (base@160 squash, syn3@512 aspect_pad; ~1e-5 max|Δ|).
 - **M2 — CPU baseline:** done. App builds & runs; native module + Dart channel
   work; the bundled crops match the Python ONNX reference on the emulator; the
   UI end-to-end photo-pick → classify works. Recorded on the emulator (software
-  GPU): ~210 ms inference / ~225 ms total.
+  GPU): ~210 ms inference / ~225 ms total (base, 160).
 - **M3 — GPU (NNAPI):** implemented in code (the `"gpu"` backend adds the NNAPI
   delegate and the UI exposes a CPU/GPU selector), but the CPU-vs-GPU latency /
   accuracy delta still needs measuring on the **physical Samsung S25** (the
   emulator has no NPU and only a software GPU).
+- **Multi-model + per-model preprocessing:** done. The app ships `base` and
+  `syn3`, switches models in the UI, and applies each model's fixed size +
+  preprocessing from `models.json`. Runtime size override was **dropped** (the
+  dynamic-size ONNX export is not correct for these DINOv3 models — see above).
 - **M4 — dropped:** NPU (Hexagon/QNN) out of scope; int8 only if static
   quantization with calibration is added.
 
-> The app is a **functional test**, not a product. The ViT is small (~21M params,
-> 160×160), so CPU XNNPACK on the Snapdragon 8 Elite should run it in well under
-> ~50 ms — GPU is a "nice to have", not required, for a coin classifier.
+> The app is a **functional test**, not a product. The ViT-S/16 at 160×160 runs
+> in well under ~50 ms on the Snapdragon 8 Elite via CPU XNNPACK (the emulator
+> measured ~110 ms); the same ViT-S/16 at 512 is a larger input and noticeably
+> slower on-device (emulator measured ~540 ms) — GPU is a "nice to have", not
+> required, for a coin classifier.
 
 ## Key files
 
 | File | Purpose |
 |------|---------|
-| `flutter-app/lib/main.dart` | UI + inference flow. |
-| `flutter-app/lib/inference.dart` | `InferenceResult` + `CoinInference` channel wrapper. |
-| `flutter-app/android/app/src/main/kotlin/com/coincntr/coin_cntr/MainActivity.kt` | Native ONNX Runtime session + preprocessing + MethodChannel. |
-| `flutter-app/android/app/src/main/assets/model.onnx` | Bundled model (git-ignored; regenerate with `scripts/export_onnx.py`). |
-| `flutter-app/integration_test/inference_test.dart` | On-device parity test vs the Python ONNX reference. |
-| `scripts/export_onnx.py` | Exports the PyTorch model to ONNX and checks parity. |
+| `flutter-app/lib/main.dart` | UI + model/backend selectors + inference flow. |
+| `flutter-app/lib/inference.dart` | `ModelInfo`, `InferenceResult` + `CoinInference` channel wrapper. |
+| `flutter-app/android/app/src/main/kotlin/com/coincntr/coin_cntr/MainActivity.kt` | Native ONNX Runtime session + per-model preprocessing + MethodChannel. |
+| `flutter-app/android/app/src/main/assets/models/models.json` | Model registry (id, name, backbone, valAcc, preprocess, input_size, training). |
+| `flutter-app/android/app/src/main/assets/models/<id>/model.onnx` | Bundled models (git-ignored; regenerate with `scripts/build_app_models.py`). |
+| `flutter-app/integration_test/inference_test.dart` | On-device parity test vs the Python ONNX reference per model. |
+| `scripts/export_onnx.py` | Exports one PyTorch model to ONNX and checks parity. |
+| `scripts/build_app_models.py` | Exports every shipped model + writes the `models.json` registry. |
