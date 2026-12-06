@@ -20,26 +20,23 @@ latency. It is **single-coin only** — there is no detection / multi-coin pass
 
 ## The models that ship
 
-The app ships **multiple `dino-single` checkpoints**, each with its own **fixed**
+The app ships **two `dino-single` checkpoints**, each with its own **fixed**
 input size and preprocessing mode (see `models/models.json`). You can switch
-models in the UI. Two ship today:
+models in the UI. Both are DINOv3-S, trained through the **unified dataset
+pipeline**; the primary is a dynamic-size run, and a static comparison:
 
-| | `fixed-size` (deployed) | `dyn-size` (new) |
+| | `s-dynamic` (primary) | `s-static` (comparison) |
 |---|---|---|
+| id | `dino-single-s-dyn512-e10-r3` | `dino-single-s-s256-e5-r3` |
 | Backbone | `dinov3-vits16` (ViT-S/16), ~21M params | `dinov3-vits16` (ViT-S/16), ~21M params |
 | Head | `nn.Linear(384, 8)` | `nn.Linear(384, 8)` |
-| Val acc | 0.950 (size 160) | 0.884 (size 512) |
-| Input size (fixed) | **160** | **512** |
-| Preprocessing | **squash** (square bilinear resize) | **aspect_pad** (aspect-preserving + edge-pad) |
-| Checkpoint | `models/trained/dino-single-dinov3-vits16/best.pt` | `models/trained/compare/dino-single-dinov3-vits16-syn3/best.pt` |
-| Training | fixed 160, no synthetic, 10 epochs, lr 0.01 | dynamic 160–512 / eval 512, synthetic 1:3, 10 epochs, lr 0.001 |
-| Real train examples | 208 | 6785 |
-| Synthetic per epoch | 0 | 20355 |
-| Training set | `datasets/euro-coins-dataset` | `datasets/euro-coins-dataset` + `custom-coin-ds` + `euro-coin-detection-tfngl` |
-
-The `fixed-size` model is the checkpoint the app **originally shipped** (the old
-`app.md` described it; a 343 MB ViT-B variant in the repo was tried first but is
-too large to load on-device).
+| Val acc (best) | **0.884** | **0.872** |
+| Custom-coin-val acc | **0.947** | 0.737 |
+| Input size (fixed) | **512** | **256** |
+| Preprocessing | **aspect_pad** (aspect-preserving + edge-pad) | **aspect_pad** (aspect-preserving + edge-pad) |
+| Checkpoint | `models/trained/dino-single-s-dyn512-e10-r3/best.pt` | `models/trained/dino-single-s-s256-e5-r3/best.pt` |
+| Training | dynamic 160–512 / eval 512, synthetic 1:3, 10 epochs, lr 0.001 | static 256, synthetic 1:3, 5 epochs, lr 0.001 |
+| Training set | `datasets/euro-coins-dataset` + `custom-coin-ds` + `euro-coin-detection-tfngl` | same unified dataset |
 
 Both are **head-only** checkpoints (the frozen backbone is excluded), so the
 export script rebuilds the backbone, loads the safetensors into it, then loads
@@ -47,11 +44,11 @@ the head. Classes are `["1","2","5","10","20","50","100","200"]` cents
 (index 0..7).
 
 Both models were trained through the **unified dataset pipeline**. The
-real/synthetic example counts in the table come from each checkpoint's
-`training_meta` when present (new checkpoints), and fall back to being
-reproduced from the checkpoint's config at build time for older checkpoints
-(see `scripts/build_app_models.py`), so the app can show them in the Model stats
-card without hard-coding them.
+real/synthetic example counts in the table come straight from each checkpoint's
+`training_meta` (new checkpoints record the full run). `scripts/build_app_models.py`
+reads the registry metadata only from `training_meta` — there is no longer any
+fallback to re-deriving it from the config or rebuilding the dataset — so the app
+shows them in the Model stats card without hard-coding them.
 
 ### Why a fixed size per model (no runtime size override)
 
@@ -63,8 +60,8 @@ at non-trace sizes, while a **static export is exact at its own size**
 (parity ~1e-5). So the app **fixates each model at one static size** rather than
 letting the user override it at runtime.
 
-Each model ships one `.onnx` at its eval size: `fixed-size` → 160 (squash),
-`dyn-size` → 512 (aspect_pad). Note `dyn-size` at 512 is a larger input and may
+Each model ships one `.onnx` at its eval size: `s-dynamic` → 512 (aspect_pad),
+`s-static` → 256 (aspect_pad). Note `s-dynamic` at 512 is a larger input and may
 be slow on-device (software-GPU emulator) — that is a documented trade-off, not
 a bug.
 
@@ -159,16 +156,16 @@ for selecting delegates.
 ### Per-model preprocessing
 
 Each model declares its preprocessing mode in `models.json`, and the native
-module picks the matching path:
+module picks the matching path. Every shipped model uses **`aspect_pad`**:
 
-- **`squash`** — resize the crop to `size x size` bilinear (the old fixed-size
-  runs; training used a plain square `Resize`, distorting the aspect ratio).
 - **`aspect_pad`** — scale so the longer side = `size`, center, then edge-pad
   the shorter side by **replicating border pixels** (matches
   `resize_pad_to_tensor` in `src/coin_cntr/data/transforms.py`; no constant/grey
-  bars).
+  bars). The **`squash`** path (square bilinear resize, which distorted the
+  aspect ratio) is no longer used by any shipped model, but is kept in the
+  native module for backwards compatibility.
 
-Both paths then apply the ImageNet mean/std normalization and feed a
+Both paths apply the ImageNet mean/std normalization and feed a
 `[1,3,size,size]` float tensor.
 
 ## Build, run and test
@@ -185,8 +182,8 @@ flutter build apk --debug        # then: adb install build/app/outputs/flutter-a
   — runs the real native ONNX Runtime module on a set of bundled single-coin
   crops and checks that the on-device prediction matches the Python ONNX
   reference for **each shipped model** (`assets/test/manifest.json` has a
-  `reference_fixed` field for `fixed-size` and a `reference_dyn` field for
-  `dyn-size`).
+  `reference_primary` field for the dynamic primary model and a
+  `reference_static` field for the static comparison model).
 
 Key build facts:
 
@@ -203,7 +200,7 @@ Key build facts:
 ## Status / results
 
 - **M1 — Export:** done. Static per-model ONNX produced and parity-verified
-  against PyTorch (fixed-size@160 squash, dyn-size@512 aspect_pad; ~1e-5
+  against PyTorch (each model at its own eval size, `aspect_pad`; ~1e-5
   max|Δ|).
 - **M2 — CPU baseline:** done. App builds & runs; native module + Dart channel
   work; the bundled crops match the Python ONNX reference on the emulator; the
@@ -213,10 +210,11 @@ Key build facts:
   delegate and the UI exposes a CPU/GPU selector), but the CPU-vs-GPU latency /
   accuracy delta still needs measuring on the **physical Samsung S25** (the
   emulator has no NPU and only a software GPU).
-- **Multi-model + per-model preprocessing:** done. The app ships `fixed-size`
-  and `dyn-size`, switches models in the UI, and applies each model's fixed size
-  + preprocessing from `models.json`. Runtime size override was **dropped** (the
-  dynamic-size ONNX export is not correct for these DINOv3 models — see above).
+- **Multi-model + per-model preprocessing:** done. The app ships the dynamic
+  primary (`s-dynamic`) and a static comparison (`s-static`), switches models in
+  the UI, and applies each model's fixed size + preprocessing from `models.json`.
+  Runtime size override was **dropped** (the dynamic-size ONNX export is not
+  correct for these DINOv3 models — see above).
 - **UI polish:** done. The Model / Backend / Model stats sections are
   collapsible, the content scrolls clear of the Android system navigation bar
   (`SafeArea`), and inference runs on a background thread so the results box

@@ -2,43 +2,43 @@
   {
     "file": "test_0_cls0.jpg",
     "class": 0,
-    "reference_fixed": 0,
-    "reference_dyn": 0,
-    "class_name": "1"
+    "class_name": "1",
+    "reference_primary": 0,
+    "reference_static": 0
   },
   {
     "file": "test_1_cls1.jpg",
     "class": 1,
-    "reference_fixed": 1,
-    "reference_dyn": 1,
-    "class_name": "2"
+    "class_name": "2",
+    "reference_primary": 1,
+    "reference_static": 2
   },
   {
     "file": "test_2_cls2.jpg",
     "class": 2,
-    "reference_fixed": 2,
-    "reference_dyn": 0,
-    "class_name": "5"
+    "class_name": "5",
+    "reference_primary": 0,
+    "reference_static": 2
   },
   {
     "file": "test_3_cls3.jpg",
     "class": 3,
-    "reference_fixed": 3,
-    "reference_dyn": 3,
-    "class_name": "10"
+    "class_name": "10",
+    "reference_primary": 3,
+    "reference_static": 3
   },
   {
     "file": "test_4_cls4.jpg",
     "class": 4,
-    "reference_fixed": 4,
-    "reference_dyn": 4,
-    "class_name": "20"
+    "class_name": "20",
+    "reference_primary": 4,
+    "reference_static": 4
   },
   {
     "file": "test_5_cls5.jpg",
     "class": 5,
-    "reference_fixed": 5,
-    "reference_dyn": 5,
-    "class_name": "50"
+    "class_name": "50",
+    "reference_primary": 5,
+    "reference_static": 5
   }
 ]

@@ -23,22 +23,27 @@ void main() {
         case 'availableModels':
           return <Object?>[
             <Object?, Object?>{
-              'id': 'fixed-size',
-              'name': 'fixed-size',
+              'id': 'dino-single-s-dyn512-e10-r3',
+              'name': 's-dynamic',
               'backbone': 'dinov3-vits16',
               'valAcc': 0.95,
-              'preprocess': 'squash',
-              'inputSize': 160,
+              'preprocess': 'aspect_pad',
+              'inputSize': 512,
               'training': <Object?, Object?>{
                 'img_size': 160,
+                'max_img_size': 512,
                 'epochs': 10,
-                'synthetic_enabled': false,
-                'synthetic_ratio': 0.0,
-                'dynamic_img_size': false,
+                'synthetic_enabled': true,
+                'synthetic_ratio': 3.0,
+                'dynamic_img_size': true,
                 'dataset': 'unified',
-                'training_set': <Object?>['datasets/euro-coins-dataset'],
-                'n_real': 208,
-                'n_synthetic': 0,
+                'training_set': <Object?>[
+                  'datasets/euro-coins-dataset',
+                  'datasets/custom-coin-ds',
+                  'datasets/euro-coin-detection-tfngl',
+                ],
+                'n_real': 6785,
+                'n_synthetic': 20355,
               },
             },
           ];
@@ -46,11 +51,11 @@ void main() {
           return <Object?, Object?>{
             'ok': true,
             'backend': 'cpu',
-            'model': 'fixed-size',
+            'model': 'dino-single-s-dyn512-e10-r3',
             'input': 'input',
             'output': 'logits',
-            'inputSize': 160,
-            'preprocess': 'squash',
+            'inputSize': 512,
+            'preprocess': 'aspect_pad',
           };
         case 'infer':
           return <Object?, Object?>{
@@ -91,17 +96,17 @@ void main() {
     Finder chip(String label) => find.widgetWithText(ChoiceChip, label);
 
     // The model chip is visible while the section is open.
-    expect(chip('fixed-size'), findsOneWidget);
+    expect(chip('s-dynamic'), findsOneWidget);
 
     // Tap the "Model" header -> the chip disappears.
     await tester.tap(find.text('Model'));
     await tester.pumpAndSettle();
-    expect(chip('fixed-size'), findsNothing);
+    expect(chip('s-dynamic'), findsNothing);
 
     // Tap again -> the chip comes back.
     await tester.tap(find.text('Model'));
     await tester.pumpAndSettle();
-    expect(chip('fixed-size'), findsOneWidget);
+    expect(chip('s-dynamic'), findsOneWidget);
   });
 
   testWidgets('model stats section collapses on header tap', (WidgetTester tester) async {

@@ -1,37 +1,10 @@
 {
-  "default_model": "fixed-size",
+  "default_model": "dino-single-s-dyn512-e10-r3",
   "models": [
     {
-      "id": "fixed-size",
-      "name": "fixed-size",
-      "asset": "models/fixed-size/model.onnx",
-      "backbone": "dinov3-vits16",
-      "val_acc": 0.95,
-      "preprocess": "squash",
-      "input_size": 160,
-      "training": {
-        "img_size": 160,
-        "max_img_size": null,
-        "dynamic_img_size": false,
-        "max_source_size": null,
-        "synthetic_enabled": false,
-        "synthetic_ratio": 0.0,
-        "epochs": 10,
-        "batch_size": 16,
-        "lr": 0.01,
-        "seed": 0,
-        "dataset": "unified",
-        "training_set": [
-          "datasets/euro-coins-dataset"
-        ],
-        "n_real": 208,
-        "n_synthetic": 0
-      }
-    },
-    {
-      "id": "dyn-size",
-      "name": "dyn-size",
-      "asset": "models/dyn-size/model.onnx",
+      "id": "dino-single-s-dyn512-e10-r3",
+      "name": "s-dynamic",
+      "asset": "models/dino-single-s-dyn512-e10-r3/model.onnx",
       "backbone": "dinov3-vits16",
       "val_acc": 0.884,
       "preprocess": "aspect_pad",
@@ -44,6 +17,35 @@
         "synthetic_enabled": true,
         "synthetic_ratio": 3.0,
         "epochs": 10,
+        "batch_size": 16,
+        "lr": 0.001,
+        "seed": 0,
+        "dataset": "unified",
+        "training_set": [
+          "datasets/euro-coins-dataset",
+          "datasets/custom-coin-ds",
+          "datasets/euro-coin-detection-tfngl"
+        ],
+        "n_real": 6785,
+        "n_synthetic": 20355
+      }
+    },
+    {
+      "id": "dino-single-s-s256-e5-r3",
+      "name": "s-static",
+      "asset": "models/dino-single-s-s256-e5-r3/model.onnx",
+      "backbone": "dinov3-vits16",
+      "val_acc": 0.872,
+      "preprocess": "aspect_pad",
+      "input_size": 256,
+      "training": {
+        "img_size": 256,
+        "max_img_size": null,
+        "dynamic_img_size": false,
+        "max_source_size": 1000,
+        "synthetic_enabled": true,
+        "synthetic_ratio": 3.0,
+        "epochs": 5,
         "batch_size": 16,
         "lr": 0.001,
         "seed": 0,

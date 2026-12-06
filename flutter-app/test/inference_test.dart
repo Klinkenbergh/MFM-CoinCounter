@@ -38,8 +38,8 @@ void main() {
   group('ModelInfo.fromMap', () {
     test('parses the native model metadata map', () {
       final m = ModelInfo.fromMap(const <Object?, Object?>{
-        'id': 'dyn-size',
-        'name': 'dyn-size',
+        'id': 'dino-single-s-dyn512-e10-r3',
+        'name': 's-dynamic',
         'backbone': 'dinov3-vits16',
         'valAcc': 0.884,
         'preprocess': 'aspect_pad',
@@ -56,8 +56,8 @@ void main() {
         },
       });
 
-      expect(m.id, 'dyn-size');
-      expect(m.name, 'dyn-size');
+      expect(m.id, 'dino-single-s-dyn512-e10-r3');
+      expect(m.name, 's-dynamic');
       expect(m.backbone, 'dinov3-vits16');
       expect(m.valAcc, 0.884);
       expect(m.preprocess, 'aspect_pad');

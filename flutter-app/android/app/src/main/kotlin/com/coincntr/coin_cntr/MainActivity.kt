@@ -54,12 +54,12 @@ class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Active model state (set on init).
-    private var activeInputSize = 160
-    private var activePreprocess = "squash"
+    private var activeInputSize = 512
+    private var activePreprocess = "aspect_pad"
 
     // Model registry (parsed from models/models.json).
     private var models: List<ModelSpec> = emptyList()
-    private var defaultModel = "fixed-size"
+    private var defaultModel = "dino-single-s-dyn512-e10-r3"
 
     /**
      * Recursively convert a raw [org.json.JSONObject] value into a value the
@@ -114,7 +114,7 @@ class MainActivity : FlutterActivity() {
         if (models.isNotEmpty()) return
         val text = assets.open(registryPath).use { it.readBytes().toString(Charsets.UTF_8) }
         val root = JSONObject(text)
-        defaultModel = root.optString("default_model", "fixed-size")
+        defaultModel = root.optString("default_model", "dino-single-s-dyn512-e10-r3")
         val arr = root.optJSONArray("models") ?: JSONArray()
         models = (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
