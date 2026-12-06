@@ -24,7 +24,7 @@ The app ships **multiple `dino-single` checkpoints**, each with its own **fixed*
 input size and preprocessing mode (see `models/models.json`). You can switch
 models in the UI. Two ship today:
 
-| | `base` (deployed) | `syn3` (new) |
+| | `fixed-size` (deployed) | `dyn-size` (new) |
 |---|---|---|
 | Backbone | `dinov3-vits16` (ViT-S/16), ~21M params | `dinov3-vits16` (ViT-S/16), ~21M params |
 | Head | `nn.Linear(384, 8)` | `nn.Linear(384, 8)` |
@@ -33,15 +33,23 @@ models in the UI. Two ship today:
 | Preprocessing | **squash** (square bilinear resize) | **aspect_pad** (aspect-preserving + edge-pad) |
 | Checkpoint | `models/trained/dino-single-dinov3-vits16/best.pt` | `models/trained/compare/dino-single-dinov3-vits16-syn3/best.pt` |
 | Training | fixed 160, no synthetic, 10 epochs, lr 0.01 | dynamic 160–512 / eval 512, synthetic 1:3, 10 epochs, lr 0.001 |
+| Real train examples | 208 | 6785 |
+| Synthetic per epoch | 0 | 20355 |
+| Training set | `datasets/euro-coins-dataset` | `datasets/euro-coins-dataset` + `custom-coin-ds` + `euro-coin-detection-tfngl` |
 
-The `base` model is the checkpoint the app **originally shipped** (the old `app.md`
-described it; a 343 MB ViT-B variant in the repo was tried first but is too large
-to load on-device).
+The `fixed-size` model is the checkpoint the app **originally shipped** (the old
+`app.md` described it; a 343 MB ViT-B variant in the repo was tried first but is
+too large to load on-device).
 
 Both are **head-only** checkpoints (the frozen backbone is excluded), so the
 export script rebuilds the backbone, loads the safetensors into it, then loads
 the head. Classes are `["1","2","5","10","20","50","100","200"]` cents
 (index 0..7).
+
+Both models were trained through the **unified dataset pipeline**. The
+real/synthetic example counts in the table are reproduced from each checkpoint's
+config at build time (see `scripts/build_app_models.py`), so the app can show
+them in the Model stats card without hard-coding them.
 
 ### Why a fixed size per model (no runtime size override)
 
@@ -53,9 +61,10 @@ at non-trace sizes, while a **static export is exact at its own size**
 (parity ~1e-5). So the app **fixates each model at one static size** rather than
 letting the user override it at runtime.
 
-Each model ships one `.onnx` at its eval size: `base` → 160 (squash), `syn3` →
-512 (aspect_pad). Note `syn3` at 512 is a larger input and may be slow on-device
-(software-GPU emulator) — that is a documented trade-off, not a bug.
+Each model ships one `.onnx` at its eval size: `fixed-size` → 160 (squash),
+`dyn-size` → 512 (aspect_pad). Note `dyn-size` at 512 is a larger input and may
+be slow on-device (software-GPU emulator) — that is a documented trade-off, not
+a bug.
 
 ## Runtime
 
@@ -174,7 +183,8 @@ flutter build apk --debug        # then: adb install build/app/outputs/flutter-a
   — runs the real native ONNX Runtime module on a set of bundled single-coin
   crops and checks that the on-device prediction matches the Python ONNX
   reference for **each shipped model** (`assets/test/manifest.json` has a
-  `reference` field for `base` and a `reference_syn3` field for `syn3`).
+  `reference_fixed` field for `fixed-size` and a `reference_dyn` field for
+  `dyn-size`).
 
 Key build facts:
 
@@ -191,19 +201,26 @@ Key build facts:
 ## Status / results
 
 - **M1 — Export:** done. Static per-model ONNX produced and parity-verified
-  against PyTorch (base@160 squash, syn3@512 aspect_pad; ~1e-5 max|Δ|).
+  against PyTorch (fixed-size@160 squash, dyn-size@512 aspect_pad; ~1e-5
+  max|Δ|).
 - **M2 — CPU baseline:** done. App builds & runs; native module + Dart channel
   work; the bundled crops match the Python ONNX reference on the emulator; the
   UI end-to-end photo-pick → classify works. Recorded on the emulator (software
-  GPU): ~210 ms inference / ~225 ms total (base, 160).
+  GPU): ~210 ms inference / ~225 ms total (fixed-size, 160).
 - **M3 — GPU (NNAPI):** implemented in code (the `"gpu"` backend adds the NNAPI
   delegate and the UI exposes a CPU/GPU selector), but the CPU-vs-GPU latency /
   accuracy delta still needs measuring on the **physical Samsung S25** (the
   emulator has no NPU and only a software GPU).
-- **Multi-model + per-model preprocessing:** done. The app ships `base` and
-  `syn3`, switches models in the UI, and applies each model's fixed size +
-  preprocessing from `models.json`. Runtime size override was **dropped** (the
+- **Multi-model + per-model preprocessing:** done. The app ships `fixed-size`
+  and `dyn-size`, switches models in the UI, and applies each model's fixed size
+  + preprocessing from `models.json`. Runtime size override was **dropped** (the
   dynamic-size ONNX export is not correct for these DINOv3 models — see above).
+- **UI polish:** done. The Model / Backend / Model stats sections are
+  collapsible, the content scrolls clear of the Android system navigation bar
+  (`SafeArea`), and inference runs on a background thread so the results box
+  shows a loading indicator instead of freezing. The Model stats card also
+  shows the real/synthetic training-example counts and the training set from
+  `models.json`.
 - **M4 — dropped:** NPU (Hexagon/QNN) out of scope; int8 only if static
   quantization with calibration is added.
 

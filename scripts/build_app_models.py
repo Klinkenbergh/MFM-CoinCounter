@@ -54,23 +54,28 @@ from export_onnx import build_model_from_checkpoint, export_onnx, run_parity
 # Each entry maps a bundled model id to its checkpoint. ``preprocess`` defaults
 # to ``aspect_pad`` for runs that used dynamic sizing (the new pipeline) and
 # ``squash`` for the older fixed-size runs; set it explicitly to override.
+#
+# The ids/names describe the *training* regime:
+#   * ``fixed-size`` — the original run, trained at a fixed 160 (squash).
+#   * ``dyn-size``   — the aspect-preserving + edge-pad run with dynamic sizing
+#     (evaluated at 512) and 1:3 synthetic expansion.
 APP_MODELS: list[dict] = [
     {
-        "id": "base",
-        "name": "DINOv3-S (deployed)",
+        "id": "fixed-size",
+        "name": "fixed-size",
         "checkpoint": Path("models/trained/dino-single-dinov3-vits16/best.pt"),
         "preprocess": None,  # auto: squash (fixed-size, pre aspect-pad pipeline)
     },
     {
-        "id": "syn3",
-        "name": "DINOv3-S (1:3 synthetic)",
+        "id": "dyn-size",
+        "name": "dyn-size",
         "checkpoint": Path("models/trained/compare/dino-single-dinov3-vits16-syn3/best.pt"),
         "preprocess": None,  # auto: aspect_pad (dynamic-sizing pipeline)
     },
 ]
 
 #: The model the app selects by default.
-DEFAULT_MODEL = "base"
+DEFAULT_MODEL = "fixed-size"
 
 
 def _resolve_backbone(cfg: TrainConfig, model_name: str) -> str:
@@ -82,13 +87,20 @@ def _resolve_backbone(cfg: TrainConfig, model_name: str) -> str:
     return cfg.backbone or infer_backbone_from_weights(cfg.weights) or spec.backbone
 
 
-def _training_meta(cfg: TrainConfig, raw: dict) -> dict:
+def _training_meta(cfg: TrainConfig, raw: dict, counts: tuple[int, int, list[str]]) -> dict:
     """Collapse the known training params into a compact registry record.
 
     Only reports a sizing param if the checkpoint actually recorded it — the old
     fixed-size runs predate ``max_img_size`` / ``max_source_size``, so those are
     reported as ``null`` rather than their (meaningless) dataclass defaults.
+
+    ``counts`` is ``(n_real, n_synthetic_per_epoch, dataset_roots)`` from
+    :func:`_training_counts`; it lets the app show how many real images were used
+    and how many synthetic samples are appended each epoch. Both shipped models
+    were trained on the **unified** dataset pipeline.
     """
+    n_real, n_synthetic, roots = counts
+
     def _recorded(key: str) -> bool:
         return key in raw
 
@@ -103,6 +115,10 @@ def _training_meta(cfg: TrainConfig, raw: dict) -> dict:
         "batch_size": cfg.batch_size,
         "lr": cfg.lr,
         "seed": cfg.seed,
+        "dataset": "unified",
+        "training_set": roots,
+        "n_real": n_real,
+        "n_synthetic": n_synthetic,
     }
 
 
@@ -125,6 +141,43 @@ def _fixed_input_size(cfg: TrainConfig) -> int:
     return cfg.max_img_size if cfg.dynamic_img_size else cfg.img_size
 
 
+def _training_counts(cfg: TrainConfig, model_name: str) -> tuple[int, int, list[str]]:
+    """Reproduce the train split to report real / synthetic per-epoch counts.
+
+    Both shipped models were trained through the **unified** dataset pipeline
+    (``unified-single`` for classification, ``unified-segmentation`` for
+    segmentation). Rebuilding the train split from the checkpoint's config gives
+    the exact real-sample count (``_n_real``) and the number of synthetic samples
+    appended each epoch (``_synthetic_count``), plus the source dataset roots.
+    """
+    from coin_cntr.data.unified import UnifiedSegmentationDataset, UnifiedSingleCoinDataset
+    from coin_cntr.models.base import get_model
+
+    if isinstance(cfg.dataset, (list, tuple)):
+        roots = [str(p) for p in cfg.dataset]
+    else:
+        roots = [str(cfg.dataset)]
+
+    ds_cls = (
+        UnifiedSegmentationDataset
+        if get_model(model_name).task == "segmentation"
+        else UnifiedSingleCoinDataset
+    )
+    ds = ds_cls(
+        cfg.dataset,
+        split="train",
+        seed=cfg.seed,
+        test_split=cfg.test_split,
+        val_split=cfg.val_split,
+        augment=cfg.augment,
+        synthetic=cfg.synthetic,
+        synthetic_prob=cfg.synthetic_prob,
+        synthetic_ratio=cfg.synthetic_ratio,
+        max_source_size=cfg.max_source_size,
+    )
+    return ds._n_real, ds._synthetic_count, roots
+
+
 def build_model_entry(
     spec: dict, app_assets: Path, device: torch.device, skip_parity: bool, parity_samples: int
 ) -> dict:
@@ -141,6 +194,7 @@ def build_model_entry(
     model, cfg = build_model_from_checkpoint(ckpt_path, device)
     backbone = _resolve_backbone(cfg, model_name)
     fixed_size = _fixed_input_size(cfg)
+    counts = _training_counts(cfg, model_name)
 
     # Write the static ONNX (at the model's fixed size) under the Android assets.
     out = app_assets / "models" / model_id / "model.onnx"
@@ -163,10 +217,10 @@ def build_model_entry(
         "val_acc": best_val,
         "preprocess": _preprocess_for(cfg, spec.get("preprocess")),
         "input_size": fixed_size,
-        "training": _training_meta(cfg, ckpt.get("config", {})),
+        "training": _training_meta(cfg, ckpt.get("config", {}), counts),
     }
     print(f"[{model_id}] input_size={fixed_size}  preprocess={entry['preprocess']}  "
-          f"val_acc={best_val}")
+          f"val_acc={best_val}  n_real={counts[0]}  n_synthetic={counts[1]}")
     return entry
 
 

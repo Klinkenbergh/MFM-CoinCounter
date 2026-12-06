@@ -5,6 +5,7 @@
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:coin_cntr/main.dart';
 
@@ -22,8 +23,8 @@ void main() {
         case 'availableModels':
           return <Object?>[
             <Object?, Object?>{
-              'id': 'base',
-              'name': 'DINOv3-S (deployed)',
+              'id': 'fixed-size',
+              'name': 'fixed-size',
               'backbone': 'dinov3-vits16',
               'valAcc': 0.95,
               'preprocess': 'squash',
@@ -34,6 +35,10 @@ void main() {
                 'synthetic_enabled': false,
                 'synthetic_ratio': 0.0,
                 'dynamic_img_size': false,
+                'dataset': 'unified',
+                'training_set': <Object?>['datasets/euro-coins-dataset'],
+                'n_real': 208,
+                'n_synthetic': 0,
               },
             },
           ];
@@ -41,7 +46,7 @@ void main() {
           return <Object?, Object?>{
             'ok': true,
             'backend': 'cpu',
-            'model': 'base',
+            'model': 'fixed-size',
             'input': 'input',
             'output': 'logits',
             'inputSize': 160,
@@ -75,5 +80,43 @@ void main() {
     expect(find.text('Coin Classifier'), findsOneWidget);
     expect(find.text('Take a photo or pick a coin crop'), findsOneWidget);
     expect(find.textContaining('Model ready on'), findsOneWidget);
+  });
+
+  testWidgets('model section collapses on header tap', (WidgetTester tester) async {
+    await tester.pumpWidget(const CoinClassifierApp());
+    await tester.pumpAndSettle();
+
+    // A model chip with this label (the stats card shows the name too, so match
+    // the ChoiceChip specifically).
+    Finder chip(String label) => find.widgetWithText(ChoiceChip, label);
+
+    // The model chip is visible while the section is open.
+    expect(chip('fixed-size'), findsOneWidget);
+
+    // Tap the "Model" header -> the chip disappears.
+    await tester.tap(find.text('Model'));
+    await tester.pumpAndSettle();
+    expect(chip('fixed-size'), findsNothing);
+
+    // Tap again -> the chip comes back.
+    await tester.tap(find.text('Model'));
+    await tester.pumpAndSettle();
+    expect(chip('fixed-size'), findsOneWidget);
+  });
+
+  testWidgets('model stats section collapses on header tap', (WidgetTester tester) async {
+    await tester.pumpWidget(const CoinClassifierApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Model stats'), findsOneWidget);
+    expect(find.textContaining('val'), findsOneWidget);
+
+    await tester.tap(find.text('Model stats'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('val'), findsNothing);
+
+    await tester.tap(find.text('Model stats'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('val'), findsWidgets);
   });
 }

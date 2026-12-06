@@ -35,6 +35,76 @@ class CoinClassifierApp extends StatelessWidget {
   }
 }
 
+/// A titled, collapsible section. Tapping the header toggles the body.
+///
+/// When [card] is true the whole section (header + body) is rendered inside a
+/// [Card]; otherwise it is a bare header + body column.
+class _CollapsibleSection extends StatefulWidget {
+  const _CollapsibleSection({
+    required this.title,
+    required this.child,
+    this.card = false,
+  });
+
+  final String title;
+  final Widget child;
+  final bool card;
+
+  @override
+  State<_CollapsibleSection> createState() => _CollapsibleSectionState();
+}
+
+class _CollapsibleSectionState extends State<_CollapsibleSection> {
+  bool _open = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final header = InkWell(
+      onTap: () => setState(() => _open = !_open),
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: widget.card
+            ? const EdgeInsets.all(16)
+            : const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                widget.title,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            AnimatedRotation(
+              turns: _open ? 0.5 : 0,
+              duration: const Duration(milliseconds: 200),
+              child: const Icon(Icons.expand_more),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final body = _open
+        ? Padding(
+            padding: widget.card
+                ? const EdgeInsets.fromLTRB(16, 0, 16, 16)
+                : const EdgeInsets.only(top: 8),
+            child: widget.child,
+          )
+        : const SizedBox.shrink();
+
+    final column = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [header, body],
+    );
+
+    if (widget.card) {
+      return Card(clipBehavior: Clip.antiAlias, child: column);
+    }
+    return column;
+  }
+}
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -161,78 +231,78 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Coin Classifier')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _modelSelector(),
-            const SizedBox(height: 16),
-            _backendSelector(),
-            const SizedBox(height: 16),
-            _modelInfoCard(),
-            const SizedBox(height: 16),
-            _imageArea(),
-            const SizedBox(height: 16),
-            _buttons(),
-            const SizedBox(height: 16),
-            _resultCard(),
-          ],
+      // SafeArea keeps the scrollable content clear of the system navigation bar
+      // (home/back buttons) and display cutouts, even when everything is expanded.
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _CollapsibleSection(title: 'Model', child: _modelSelector()),
+              const SizedBox(height: 12),
+              _CollapsibleSection(title: 'Backend', child: _backendSelector()),
+              const SizedBox(height: 12),
+              _modelInfoCard(),
+              const SizedBox(height: 12),
+              _imageArea(),
+              const SizedBox(height: 12),
+              _buttons(),
+              const SizedBox(height: 12),
+              _resultCard(),
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _modelSelector() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('Model', style: TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        if (_models.isEmpty)
-          const Text('Loading models…')
-        else
-          Wrap(
-            spacing: 8,
-            children: _models.map((m) {
-              return ChoiceChip(
-                label: Text(m.name),
-                selected: _model == m.id,
-                onSelected: (_) => _selectModel(m.id),
-              );
-            }).toList(),
-          ),
-      ],
+    if (_models.isEmpty) return const Text('Loading models…');
+    return Wrap(
+      spacing: 8,
+      children: _models.map((m) {
+        return ChoiceChip(
+          label: Text(m.name),
+          selected: _model == m.id,
+          onSelected: (_) => _selectModel(m.id),
+        );
+      }).toList(),
     );
   }
 
   Widget _modelInfoCard() {
     final m = _activeModel;
     if (m == null) return const SizedBox.shrink();
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(m.name, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 4),
-            Text(
-              '${m.backbone} · ${m.inputSize}px · '
-              '${(m.valAcc * 100).toStringAsFixed(1)}% val',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            Text(
-              'preprocess: ${m.preprocess}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _trainingSummary(m.training),
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
+    return _CollapsibleSection(
+      title: 'Model stats',
+      card: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(m.name, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 4),
+          Text(
+            '${m.backbone} · ${m.inputSize}px · '
+            '${(m.valAcc * 100).toStringAsFixed(1)}% val',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          Text(
+            'preprocess: ${m.preprocess}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _trainingSummary(m.training),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _trainingExamplesText(m.training),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
       ),
     );
   }
@@ -250,12 +320,45 @@ class _HomePageState extends State<HomePage> {
         'lr ${t['lr'] ?? '?'}';
   }
 
+  String _trainingExamplesText(Map<String, Object?> t) {
+    final nReal = t['n_real'];
+    final nSynth = t['n_synthetic'];
+    final set = t['training_set'];
+
+    String? counts;
+    if (nReal is num) {
+      counts = nSynth is num && nSynth > 0
+          ? '${_fmtCount(nReal)} real · ${_fmtCount(nSynth)} synthetic/epoch'
+          : '${_fmtCount(nReal)} real';
+    }
+
+    String? dataset;
+    if (set is List) {
+      dataset = set.cast<String>().join(', ');
+    } else if (set is String) {
+      dataset = set;
+    }
+
+    final datasetText = dataset == null ? null : 'set: $dataset';
+    final parts = <String>[
+      ?counts,
+      ?datasetText,
+    ];
+    return parts.isEmpty ? '' : parts.join('\n');
+  }
+
+  String _fmtCount(num v) {
+    final n = v.toInt();
+    if (n >= 1000) {
+      return '${(n / 1000).toStringAsFixed(1)}k';
+    }
+    return '$n';
+  }
+
   Widget _backendSelector() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Backend', style: TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           children: _backends.map((b) {
@@ -316,13 +419,25 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _resultCard() {
-    final r = _result;
-    if (r == null) {
-      if (_busy) {
-        return const Center(child: CircularProgressIndicator());
-      }
-      return const SizedBox.shrink();
+    // Show a loading indicator over the results box while inference runs, so the
+    // app gives feedback instead of appearing frozen.
+    if (_busy) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: 12),
+              const Text('Classifying…'),
+            ],
+          ),
+        ),
+      );
     }
+
+    final r = _result;
+    if (r == null) return const SizedBox.shrink();
     final conf = _softmax(r.logits, r.index);
     return Card(
       child: Padding(

@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.exifinterface.media.ExifInterface
@@ -47,13 +49,31 @@ class MainActivity : FlutterActivity() {
     private var inputName = "input"
     private var outputName = "logits"
 
+    // Results from a background inference thread are posted back to the main
+    // thread so the Flutter UI can keep animating (e.g. the loading spinner).
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     // Active model state (set on init).
     private var activeInputSize = 160
     private var activePreprocess = "squash"
 
     // Model registry (parsed from models/models.json).
     private var models: List<ModelSpec> = emptyList()
-    private var defaultModel = "base"
+    private var defaultModel = "fixed-size"
+
+    /**
+     * Recursively convert a raw [org.json.JSONObject] value into a value the
+     * Flutter [MethodChannel] standard codec can encode (plain maps / lists /
+     * primitives). The registry's ``training`` object may contain nested arrays
+     * (e.g. ``training_set``), which would otherwise arrive as a [JSONArray]
+     * that the codec rejects.
+     */
+    private fun Any?.toCodecValue(): Any? = when (this) {
+        is JSONObject -> keys().asSequence().toList().associateWith { opt(it).toCodecValue() }
+        is JSONArray -> (0 until length()).map { opt(it).toCodecValue() }
+        JSONObject.NULL -> null
+        else -> this
+    }
 
     /** A single shipped model's metadata from the registry. */
     private data class ModelSpec(
@@ -94,12 +114,12 @@ class MainActivity : FlutterActivity() {
         if (models.isNotEmpty()) return
         val text = assets.open(registryPath).use { it.readBytes().toString(Charsets.UTF_8) }
         val root = JSONObject(text)
-        defaultModel = root.optString("default_model", "base")
+        defaultModel = root.optString("default_model", "fixed-size")
         val arr = root.optJSONArray("models") ?: JSONArray()
         models = (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
             val training = o.optJSONObject("training")?.let { t ->
-                t.keys().asSequence().toList().associateWith { t.opt(it) }
+                t.keys().asSequence().toList().associateWith { t.opt(it).toCodecValue() }
             } ?: emptyMap()
             ModelSpec(
                 id = o.getString("id"),
@@ -203,49 +223,64 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        var inputTensor: OnnxTensor? = null
-        var ortResult: OrtSession.Result? = null
-        try {
-            val bitmap = decodeAndOrient(bytes)
-            if (bitmap == null) {
-                result.error("bad_image", "Could not decode the image.", null)
-                return
-            }
+        // Run the (CPU-bound) inference off the platform thread so the Flutter UI
+        // stays responsive; post the result back on the main thread.
+        Thread {
+            var inputTensor: OnnxTensor? = null
+            var ortResult: OrtSession.Result? = null
+            try {
+                val bitmap = decodeAndOrient(bytes)
+                if (bitmap == null) {
+                    postError(result, "bad_image", "Could not decode the image.", null)
+                    return@Thread
+                }
 
-            val t0 = SystemClock.elapsedRealtimeNanos()
-            val input = preprocess(bitmap)
-            val t1 = SystemClock.elapsedRealtimeNanos()
-            val preprocessMs = (t1 - t0) / 1_000_000.0
+                val t0 = SystemClock.elapsedRealtimeNanos()
+                val input = preprocess(bitmap)
+                val t1 = SystemClock.elapsedRealtimeNanos()
+                val preprocessMs = (t1 - t0) / 1_000_000.0
 
-            inputTensor = OnnxTensor.createTensor(
-                env, input, longArrayOf(1, 3, activeInputSize.toLong(), activeInputSize.toLong())
-            )
-
-            val t2 = SystemClock.elapsedRealtimeNanos()
-            ortResult = s.run(mapOf(inputName to inputTensor))
-            val t3 = SystemClock.elapsedRealtimeNanos()
-            val inferMs = (t3 - t2) / 1_000_000.0
-
-            // Output is a [1, 8] float tensor.
-            val value = ortResult.get(0).value
-            val logits = (value as Array<FloatArray>)[0]
-            val argmax = logits.indices.maxByOrNull { logits[it] } ?: -1
-
-            result.success(
-                mapOf(
-                    "index" to argmax,
-                    "logits" to logits.toList(),
-                    "inferMs" to inferMs,
-                    "preprocessMs" to preprocessMs,
-                    "totalMs" to (inferMs + preprocessMs),
+                inputTensor = OnnxTensor.createTensor(
+                    env, input, longArrayOf(1, 3, activeInputSize.toLong(), activeInputSize.toLong())
                 )
-            )
-        } catch (e: Exception) {
-            result.error("infer_failed", e.message ?: "inference failed", null)
-        } finally {
-            ortResult?.close()
-            inputTensor?.close()
-        }
+
+                val t2 = SystemClock.elapsedRealtimeNanos()
+                ortResult = s.run(mapOf(inputName to inputTensor))
+                val t3 = SystemClock.elapsedRealtimeNanos()
+                val inferMs = (t3 - t2) / 1_000_000.0
+
+                // Output is a [1, 8] float tensor.
+                val value = ortResult.get(0).value
+                val logits = (value as Array<FloatArray>)[0]
+                val argmax = logits.indices.maxByOrNull { logits[it] } ?: -1
+
+                postResult(
+                    result,
+                    mapOf(
+                        "index" to argmax,
+                        "logits" to logits.toList(),
+                        "inferMs" to inferMs,
+                        "preprocessMs" to preprocessMs,
+                        "totalMs" to (inferMs + preprocessMs),
+                    )
+                )
+            } catch (e: Exception) {
+                postError(result, "infer_failed", e.message ?: "inference failed", null)
+            } finally {
+                ortResult?.close()
+                inputTensor?.close()
+            }
+        }.start()
+    }
+
+    /** Deliver a successful result on the main thread (from a background thread). */
+    private fun postResult(result: MethodChannel.Result, value: Map<String, Any?>) {
+        mainHandler.post { result.success(value) }
+    }
+
+    /** Deliver an error on the main thread (from a background thread). */
+    private fun postError(result: MethodChannel.Result, code: String, msg: String?, detail: Any?) {
+        mainHandler.post { result.error(code, msg, detail) }
     }
 
     // -------------------------------------------------------------- helpers

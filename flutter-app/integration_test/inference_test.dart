@@ -20,10 +20,10 @@ import 'package:coin_cntr/inference.dart';
 const List<String> kCoinValues = ['1', '2', '5', '10', '20', '50', '100', '200'];
 
 // Which manifest field holds the Python ONNX reference for each model id.
-// `reference` = the deployed base model; `reference_syn3` = the S/syn3 model.
+// `reference_fixed` = the fixed-size model; `reference_dyn` = the dyn-size model.
 const Map<String, String> kReferenceField = {
-  'base': 'reference',
-  'syn3': 'reference_syn3',
+  'fixed-size': 'reference_fixed',
+  'dyn-size': 'reference_dyn',
 };
 
 void main() {
