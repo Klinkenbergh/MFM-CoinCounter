@@ -319,3 +319,20 @@ images (several coins per image), a single-class-per-crop dataset is **not**
 suitable — add a dataset that reads all boxes per image and a corresponding
 model/head (see `models.md`). `MultiCoinSegmentationDataset` is the reference
 implementation of that pattern.
+
+### Image orientation (EXIF)
+
+Phone-camera JPEGs often carry an EXIF orientation tag: the stored pixels are
+rotated, and the image must be rotated back before it is displayed. Dataset
+annotation tools display the **correctly-oriented** image, so bounding boxes are
+expressed in that oriented space.
+
+The reader and the unified dataset therefore **always apply the EXIF orientation**
+when they open a source image and when they compute the pixel-space box
+coordinates (`data/images.py` — `open_image` / `image_size`). If this were
+skipped, a 4000×3000 landscape JPEG with orientation 6 (which displays as a
+3000×4000 portrait) would have every box rotated 90° away from the coin,
+producing empty crops, crops with the wrong coin, and coins cut in half.
+
+> The images in `datasets/custom-coin-ds` are 4000×3000 phone photos; a couple
+> carry orientation 6, so their boxes only align once the orientation is applied.

@@ -28,6 +28,7 @@ from PIL import Image, ImageDraw
 
 from coin_cntr.data.annotations import CoinAnnotation, ImageRecord
 from coin_cntr.data.augment import _rects_intersect
+from coin_cntr.data.images import open_image
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
@@ -106,17 +107,16 @@ def extract_coin_templates(
     order: list[int] = []
     for rec in records:
         try:
-            with Image.open(rec.image_path) as im:
-                im = im.convert("RGB")
-                for ann in rec.annotations:
-                    template = _circular_cut(im, ann.bbox)
-                    if template is None:
-                        continue
-                    if ann.cls not in per_class:
-                        per_class[ann.cls] = []
-                        order.append(ann.cls)
-                    if len(per_class[ann.cls]) < max_per_class:
-                        per_class[ann.cls].append(template)
+            im = open_image(rec.image_path)
+            for ann in rec.annotations:
+                template = _circular_cut(im, ann.bbox)
+                if template is None:
+                    continue
+                if ann.cls not in per_class:
+                    per_class[ann.cls] = []
+                    order.append(ann.cls)
+                if len(per_class[ann.cls]) < max_per_class:
+                    per_class[ann.cls].append(template)
         except OSError:
             continue
     templates: list[tuple[Image.Image, int]] = []
@@ -147,11 +147,10 @@ def _load_backgrounds(backgrounds_dir: Path, max_size: int = 1024) -> list[Image
     for path in sorted(backgrounds_dir.iterdir()):
         if path.suffix.lower() in _IMAGE_SUFFIXES:
             try:
-                with Image.open(path) as im:
-                    im = im.convert("RGB")
-                    if max_size and max(im.size) > max_size:
-                        im.thumbnail((max_size, max_size), Image.LANCZOS)
-                    backgrounds.append(im.copy())
+                im = open_image(path)
+                if max_size and max(im.size) > max_size:
+                    im.thumbnail((max_size, max_size), Image.LANCZOS)
+                backgrounds.append(im.copy())
             except OSError:
                 continue
     return backgrounds

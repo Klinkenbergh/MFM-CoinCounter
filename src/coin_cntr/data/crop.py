@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image
+from coin_cntr.data.images import image_size, open_image
 
 #: Image extensions we treat as a source image for a given label stem.
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -133,9 +133,10 @@ def crop_dataset(
             continue
 
         try:
-            with Image.open(image_path) as im:
-                img_w, img_h = im.size
-                img = im.convert("RGB")
+            # EXIF-orient the image and use the oriented size so the YOLO boxes
+            # (annotated in the display space) map onto the correct pixels.
+            img_w, img_h = image_size(image_path)
+            img = open_image(image_path)
         except Exception as exc:  # noqa: BLE001
             print(f"warning: could not open {image_path}: {exc}")
             continue

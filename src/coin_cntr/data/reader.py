@@ -22,8 +22,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image
-
 from coin_cntr.data.annotations import (
     DENOM_TO_INDEX,
     CoinAnnotation,
@@ -31,6 +29,7 @@ from coin_cntr.data.annotations import (
     ImageRecord,
     load_dataset_info,
 )
+from coin_cntr.data.images import image_size
 from coin_cntr.data.split import partition_stems
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -53,8 +52,9 @@ def _label_stems(labels_dir: Path, extension: str) -> list[str]:
 
 
 def _image_size(image_path: Path) -> tuple[int, int]:
-    with Image.open(image_path) as im:
-        return im.size
+    # EXIF-oriented size: annotation boxes live in the display space, so the
+    # size used to map normalized coords to pixels must match that orientation.
+    return image_size(image_path)
 
 
 def _raw_partition(

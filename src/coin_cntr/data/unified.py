@@ -35,6 +35,7 @@ from coin_cntr.data.augment import (
     apply_classification_augmentation,
     apply_segmentation_augmentation,
 )
+from coin_cntr.data.images import open_image
 from coin_cntr.data.reader import read_image_records
 from coin_cntr.data.synthetic import SyntheticConfig, SyntheticGenerator
 
@@ -237,8 +238,9 @@ class UnifiedCoinDataset(Dataset):
         return self._segmentation_item(self.samples[idx])
 
     def _load_image(self, image_path: Path) -> Image.Image:
-        with Image.open(image_path) as im:
-            return im.convert("RGB")
+        # EXIF-orient the image so its pixel space matches the box coordinates
+        # the reader computed (both are in the display orientation).
+        return open_image(image_path)
 
     def _classification_item(self, sample) -> tuple:
         image_path, target_bbox, cls, others = sample
