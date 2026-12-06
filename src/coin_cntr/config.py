@@ -78,6 +78,16 @@ class TrainConfig:
     # "use the model's default backbone" (e.g. ``dinov3-vitb16``).
     backbone: str | None = None
     img_size: int = 224
+    #: Upper cap for the per-batch resolution when ``dynamic_img_size`` is set.
+    max_img_size: int = 512
+    #: Sample a random input resolution per batch (in ``[img_size, max_img_size]``)
+    #: during training instead of using a fixed ``img_size``. Validation/eval use
+    #: ``max_img_size``.
+    dynamic_img_size: bool = False
+    #: Downscale source images whose longest side exceeds this (pixels) before
+    #: cropping/augmenting; ``0`` disables. Keeps huge images (e.g. 4000x3000)
+    #: from bottlenecking the CPU.
+    max_source_size: int = 1000
     batch_size: int = 16
     epochs: int = 1
     lr: float = 1e-3

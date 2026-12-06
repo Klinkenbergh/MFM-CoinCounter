@@ -58,7 +58,10 @@ Options:
 | `--split NAME` | — | Split to read for datasets with `train/`/`valid/`/`test/` (e.g. `test`). |
 | `--backbone NAME` | model default | Backbone variant (`dinov3-vits16`, `dinov3-vitb16`, `dinov3-vitl16`). If set, `--out` defaults to `models/trained/<model>-<backbone>`. |
 | `--weights PATH` | `models/dinov3_src/...vitb16...pth` | Backbone weights. With `--backbone`, defaults to that variant's `model.safetensors`. |
-| `--img-size N` | `224` | Input resolution. |
+| `--img-size N` | `224` | Input resolution (the minimum resolution when `--dynamic-img-size` is set). Images are resized preserving their aspect ratio and edge-padded to a square. |
+| `--max-img-size N` | `512` | Upper cap for the per-batch resolution with `--dynamic-img-size`, and the fixed resolution used for validation/eval. |
+| `--dynamic-img-size` | off | Sample a random input resolution per batch during training (between `--img-size` and `--max-img-size`, multiples of 16) so the model sees several scales. Train-only; validation/eval use `--max-img-size`. |
+| `--max-source-size N` | `1000` | Downscale source images whose longest side exceeds this (pixels) before cropping/augmenting (`0` disables). Keeps huge images (e.g. 4000×3000) from bottlenecking the CPU pipeline. |
 | `--batch-size N` | `16` | Batch size. |
 | `--num-workers N` | auto (`min(8, cpus-2)`) | DataLoader worker processes for parallel data/synthetic generation. `0` disables multiprocessing. Use several when training with synthetic images — the CPU data pipeline (not the GPU) is often the bottleneck. |
 | `--epochs N` | `1` | Number of epochs (for `--resume`, the checkpoint's plan). |

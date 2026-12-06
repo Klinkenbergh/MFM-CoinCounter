@@ -100,6 +100,8 @@ class EuroCoinDetectionDataset(UnifiedCoinDataset):
         limit: int | None = None,
         *,
         min_size: int = 1,
+        return_raw: bool = False,
+        max_source_size: int = 0,
     ):
         super().__init__(
             root,
@@ -108,6 +110,8 @@ class EuroCoinDetectionDataset(UnifiedCoinDataset):
             limit=limit,
             split=split,
             min_size=min_size,
+            return_raw=return_raw,
+            max_source_size=max_source_size,
         )
 
     def __getitem__(self, idx: int) -> tuple[Tensor, int]:

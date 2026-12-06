@@ -32,6 +32,7 @@ from coin_cntr.config import (
     trained_dir,
 )
 from coin_cntr.data import (
+    DINOV3_PATCH_SIZE,
     AugmentationConfig,
     SyntheticConfig,
     build_dataset,
@@ -39,6 +40,7 @@ from coin_cntr.data import (
     build_transforms,
     crop_dataset,
     get_dataset,
+    make_dynamic_collate,
 )
 from coin_cntr.models import available_models, build_model, get_model
 from coin_cntr.training import fit, validate
@@ -194,11 +196,14 @@ def _build_dataset(
     split: str | None,
     *,
     for_eval: bool = False,
+    return_raw: bool = False,
 ):
     """Build a registered dataset, passing only the kwargs its factory accepts.
 
     ``dataset_roots`` may be a single directory or a list. Augmentation and
     synthetic images are only applied during training (``for_eval=False``).
+    ``return_raw`` yields unresized samples for the dynamic per-batch collate.
+    ``config.max_source_size`` pre-scales huge source images.
     """
     factory = get_dataset(dataset_name)
     kwargs = {
@@ -207,6 +212,8 @@ def _build_dataset(
         "seed": config.seed,
         "test_split": config.test_split,
         "val_split": config.val_split,
+        "return_raw": return_raw,
+        "max_source_size": config.max_source_size,
     }
     if split is not None:
         kwargs["split"] = split
@@ -246,14 +253,40 @@ def _num_workers_from_args(args) -> int:
     return max(0, min(8, cpus - 2))
 
 
-def _make_loader(dataset, batch_size: int, shuffle: bool, num_workers: int) -> DataLoader:
+def _make_loader(
+    dataset,
+    batch_size: int,
+    shuffle: bool,
+    num_workers: int,
+    collate_fn=None,
+) -> DataLoader:
     """Build a DataLoader, wiring per-worker RNG seeding when multiprocessing."""
     kwargs = dict(batch_size=batch_size, shuffle=shuffle, num_workers=num_workers)
+    if collate_fn is not None:
+        kwargs["collate_fn"] = collate_fn
     if num_workers > 0:
         kwargs["worker_init_fn"] = _worker_init_fn
         kwargs["persistent_workers"] = True
         kwargs["prefetch_factor"] = 2
     return DataLoader(dataset, **kwargs)
+
+
+def _round_to_patch(value: int, patch_size: int = DINOV3_PATCH_SIZE) -> int:
+    """Round ``value`` down to a multiple of ``patch_size`` (floor of one patch)."""
+    return max(patch_size, (value // patch_size) * patch_size)
+
+
+def _eval_img_size(config: TrainConfig, model_name: str | None = None) -> int:
+    """The resolution validation/evaluation uses (dynamic sizing is train-only).
+
+    For the segmentation task the size must be a multiple of the patch size, so
+    it is rounded down (this mirrors the dynamic sampler, which only emits
+    multiples of the patch size).
+    """
+    size = config.max_img_size if config.dynamic_img_size else config.img_size
+    if model_name is not None and get_model(model_name).task == "segmentation":
+        size = _round_to_patch(size)
+    return size
 
 
 def _make_train_val_loaders(
@@ -262,6 +295,7 @@ def _make_train_val_loaders(
     transform,
     config: TrainConfig,
     num_workers: int,
+    model_name: str,
 ) -> tuple[DataLoader, DataLoader, int, int]:
     """Build train/val DataLoaders from a (possibly combined) dataset.
 
@@ -269,15 +303,38 @@ def _make_train_val_loaders(
     level (raw datasets) or use the predefined folders (Roboflow OBB) — coins
     from the same source image never cross the train/val boundary.
 
+    With ``--dynamic-img-size`` the train loader yields **raw** samples and a
+    custom collate resizes each batch to a randomly sampled resolution; the val
+    loader is always clean (no augmentation / synthetic) at a fixed resolution.
+
     Returns ``(train_loader, val_loader, n_train, n_val)``.
     """
-    train_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "train")
+    task = get_model(model_name).task
+    num_classes = get_model(model_name).num_classes
+    val_transform = _task_transform(model_name, _eval_img_size(config, model_name))
+
+    if config.dynamic_img_size:
+        train_ds = _build_dataset(dataset_name, dataset_roots, None, config, "train", return_raw=True)
+        train_collate = make_dynamic_collate(
+            task,
+            patch_size=DINOV3_PATCH_SIZE,
+            num_classes=num_classes,
+            min_size=config.img_size,
+            max_size=config.max_img_size,
+            seed=config.seed,
+        )
+    else:
+        train_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "train")
+        train_collate = None
+
     # Validation is always clean: no augmentation and no synthetic samples, so the
     # reported val metric reflects real-image performance (matching ``eval``).
-    val_ds = _build_dataset(dataset_name, dataset_roots, transform, config, "val", for_eval=True)
+    val_ds = _build_dataset(dataset_name, dataset_roots, val_transform, config, "val", for_eval=True)
     if len(train_ds) + len(val_ds) == 0:
         raise RuntimeError(f"No samples found in {dataset_roots}")
-    train_loader = _make_loader(train_ds, config.batch_size, shuffle=True, num_workers=num_workers)
+    train_loader = _make_loader(
+        train_ds, config.batch_size, shuffle=True, num_workers=num_workers, collate_fn=train_collate
+    )
     # Validation is small and clean; no worker seeding needed (no synthetic).
     val_loader = _make_loader(val_ds, config.batch_size, shuffle=False, num_workers=num_workers)
     return train_loader, val_loader, len(train_ds), len(val_ds)
@@ -350,7 +407,10 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dataset-name", type=str, default=None, help="Dataset kind from the registry (default: unified-single / unified-segmentation).")
     parser.add_argument("--split", type=str, default=None, help="Split to read for datasets with train/valid/test folders (e.g. test).")
     parser.add_argument("--backbone", type=str, default=None, help="Backbone variant (e.g. dinov3-vits16 / dinov3-vitb16 / dinov3-vitl16). Default: the model's default backbone.")
-    parser.add_argument("--img-size", type=int, default=None, help="Input resolution (default: 224).")
+    parser.add_argument("--img-size", type=int, default=None, help="Input resolution (default: 224; the minimum when --dynamic-img-size is set).")
+    parser.add_argument("--max-img-size", type=int, default=None, help="Upper cap for the per-batch resolution with --dynamic-img-size, and the fixed resolution used for validation/eval (default: 512).")
+    parser.add_argument("--dynamic-img-size", action="store_true", help="Sample a random input resolution per batch during training (between --img-size and --max-img-size, multiples of 16). Validation/eval use --max-img-size.")
+    parser.add_argument("--max-source-size", type=int, default=None, help="Downscale source images whose longest side exceeds this (pixels) before cropping/augmenting; 0 disables. Default: 1000.")
     parser.add_argument("--batch-size", type=int, default=None, help="Batch size (default: 16).")
     parser.add_argument("--num-workers", type=int, default=None, help="DataLoader worker processes for parallel data/synthetic generation (default: auto, min(8, cpus-2)). 0 disables multiprocessing.")
     parser.add_argument("--limit", type=int, default=None, help="Cap the number of samples (quick tests).")
@@ -438,11 +498,19 @@ def _parse_into_config(args, model_name: str, base: TrainConfig | None = None) -
         elif synthetic_prob == 0.0 and synthetic_ratio == 0.0:
             synthetic_prob = 0.3
 
+    # ``dynamic_img_size`` is a store_true flag (default False), so ``pick``
+    # would override a resumed True. Preserve the base value unless the flag is
+    # explicitly set.
+    dynamic_img_size = getattr(args, "dynamic_img_size", False) or src.dynamic_img_size
+
     return TrainConfig(
         dataset=dataset,
         weights=weights,
         backbone=backbone,
         img_size=pick("img_size", src.img_size),
+        max_img_size=pick("max_img_size", src.max_img_size),
+        dynamic_img_size=dynamic_img_size,
+        max_source_size=pick("max_source_size", src.max_source_size),
         batch_size=pick("batch_size", src.batch_size),
         epochs=pick("epochs", src.epochs),
         lr=pick("lr", src.lr),
@@ -498,6 +566,7 @@ def _cmd_train(args, model_name: str) -> int:
         _task_transform(model_name, config.img_size),
         config,
         num_workers,
+        model_name,
     )
     print(f"[data] {n_train + n_val} samples from {_fmt_roots(config.dataset)} ({dataset_name})")
     print(f"[data] train: {n_train} | val: {n_val}")
@@ -555,7 +624,7 @@ def _cmd_eval(args, model_name: str) -> int:
     eval_loader, n_eval = _make_eval_loader(
         dataset_name,
         config.dataset,
-        _task_transform(model_name, config.img_size),
+        _task_transform(model_name, _eval_img_size(config, model_name)),
         config,
         args.split,
         args.test,

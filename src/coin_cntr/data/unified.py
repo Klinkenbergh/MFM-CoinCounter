@@ -48,6 +48,35 @@ def _polygons(annotations: list[CoinAnnotation]) -> list[list[tuple[float, float
     return polys
 
 
+def _prescale(
+    image: Image.Image,
+    annotations: list[CoinAnnotation],
+    max_source_size: int,
+) -> tuple[Image.Image, list[CoinAnnotation]]:
+    """Downscale a source image (and its annotations) if it is too large.
+
+    Ultra-high-resolution images (e.g. 4000x3000) are expensive to augment and
+    crop on the CPU. If the longest side exceeds ``max_source_size``, the image
+    is downscaled so its longest side fits within it, and the annotation boxes
+    are rescaled to the new coordinate space. ``max_source_size <= 0`` disables
+    the pre-scale.
+    """
+    w, h = image.size
+    longest = max(w, h)
+    if max_source_size <= 0 or longest <= max_source_size:
+        return image, annotations
+    scale = max_source_size / longest
+    nw = max(1, int(round(w * scale)))
+    nh = max(1, int(round(h * scale)))
+    image = image.resize((nw, nh), Image.LANCZOS)
+    sx, sy = nw / w, nh / h
+    scaled = []
+    for a in annotations:
+        x1, y1, x2, y2 = a.bbox
+        scaled.append(CoinAnnotation(bbox=(x1 * sx, y1 * sy, x2 * sx, y2 * sy), cls=a.cls))
+    return image, scaled
+
+
 def _as_list(root) -> list[Path]:
     if isinstance(root, (list, tuple)):
         return [Path(r) for r in root]
@@ -91,6 +120,14 @@ class UnifiedCoinDataset(Dataset):
         epoch grows by ``synthetic_ratio * N`` (default 0 = off). When set, it
         takes precedence over ``synthetic_prob`` and every real sample is still
         seen every epoch.
+    return_raw:
+        Return **unresized** samples (``PIL.Image`` + label info) so a custom
+        ``collate_fn`` can pick a per-batch resolution (dynamic sizing). When
+        ``True`` the ``transform`` is ignored.
+    max_source_size:
+        Downscale any source image whose longest side exceeds this (in pixels)
+        before cropping/augmenting, to avoid the CPU cost of touching huge
+        images (e.g. 4000x3000). ``0`` disables the pre-scale.
     """
 
     def __init__(
@@ -111,11 +148,15 @@ class UnifiedCoinDataset(Dataset):
         synthetic: SyntheticConfig | None = None,
         synthetic_prob: float = 0.0,
         synthetic_ratio: float = 0.0,
+        return_raw: bool = False,
+        max_source_size: int = 0,
     ):
         if task not in ("classification", "segmentation"):
             raise ValueError(f"task must be 'classification' or 'segmentation', got {task!r}")
         self.task = task
         self.transform = transform
+        self.return_raw = return_raw
+        self.max_source_size = max_source_size
         self.augment = augment
         self.context_crop = context_crop
         self.pad = pad
@@ -199,15 +240,20 @@ class UnifiedCoinDataset(Dataset):
         with Image.open(image_path) as im:
             return im.convert("RGB")
 
-    def _classification_item(self, sample) -> tuple[Tensor, int]:
+    def _classification_item(self, sample) -> tuple:
         image_path, target_bbox, cls, others = sample
         image = self._load_image(image_path)
         target = CoinAnnotation(bbox=target_bbox, cls=cls)
         annotations = [target] + [CoinAnnotation(bbox=o, cls=cls) for o in others]
+        if self.max_source_size:
+            image, annotations = _prescale(image, annotations, self.max_source_size)
+        target = annotations[0]
         if self.augment is not None:
             crop, cls = apply_classification_augmentation(image, annotations, target, self._rng, self.augment)
         else:
-            crop = self._tight_crop(image, target_bbox)
+            crop = self._tight_crop(image, target.bbox)
+        if self.return_raw:
+            return crop, cls
         if self.transform is not None:
             crop = self.transform(crop)
         return crop, cls
@@ -230,13 +276,15 @@ class UnifiedCoinDataset(Dataset):
             box = (0, 0, img_w, img_h)
         return image.crop(box)
 
-    def _segmentation_item(self, sample) -> tuple[Tensor, Tensor]:
+    def _segmentation_item(self, sample) -> tuple:
         image_path, annotations = sample
+        image = self._load_image(image_path)
+        if self.max_source_size:
+            image, annotations = _prescale(image, annotations, self.max_source_size)
         if self.augment is not None:
-            image = self._load_image(image_path)
             image, annotations = apply_segmentation_augmentation(image, annotations, self._rng, self.augment)
-        else:
-            image = self._load_image(image_path)
+        if self.return_raw:
+            return image, _polygons(annotations), [a.cls for a in annotations]
         if self.transform is None:
             raise RuntimeError(
                 "UnifiedCoinDataset(segmentation) requires a SegmentationTransform "
@@ -248,16 +296,25 @@ class UnifiedCoinDataset(Dataset):
         if self.task == "classification":
             image, cls, bbox = self.synthetic.generate_single(self._rng)
             target = CoinAnnotation(bbox=bbox, cls=cls)
+            if self.max_source_size:
+                image, annotations = _prescale(image, [target], self.max_source_size)
+                target = annotations[0]
             if self.augment is not None:
                 crop, cls = apply_classification_augmentation(image, [target], target, self._rng, self.augment)
             else:
-                crop = self._tight_crop(image, bbox)
+                crop = self._tight_crop(image, target.bbox)
+            if self.return_raw:
+                return crop, cls
             if self.transform is not None:
                 crop = self.transform(crop)
             return crop, cls
         image, annotations = self.synthetic.generate_multi(self._rng)
+        if self.max_source_size:
+            image, annotations = _prescale(image, annotations, self.max_source_size)
         if self.augment is not None:
             image, annotations = apply_segmentation_augmentation(image, annotations, self._rng, self.augment)
+        if self.return_raw:
+            return image, _polygons(annotations), [a.cls for a in annotations]
         if self.transform is None:
             raise RuntimeError(
                 "UnifiedCoinDataset(segmentation) requires a SegmentationTransform."
@@ -289,6 +346,8 @@ class UnifiedSingleCoinDataset(UnifiedCoinDataset):
         synthetic: SyntheticConfig | None = None,
         synthetic_prob: float = 0.0,
         synthetic_ratio: float = 0.0,
+        return_raw: bool = False,
+        max_source_size: int = 0,
     ):
         super().__init__(
             root,
@@ -306,6 +365,8 @@ class UnifiedSingleCoinDataset(UnifiedCoinDataset):
             synthetic=synthetic,
             synthetic_prob=synthetic_prob,
             synthetic_ratio=synthetic_ratio,
+            return_raw=return_raw,
+            max_source_size=max_source_size,
         )
 
 
@@ -331,6 +392,8 @@ class UnifiedSegmentationDataset(UnifiedCoinDataset):
         synthetic: SyntheticConfig | None = None,
         synthetic_prob: float = 0.0,
         synthetic_ratio: float = 0.0,
+        return_raw: bool = False,
+        max_source_size: int = 0,
     ):
         super().__init__(
             root,
@@ -346,4 +409,6 @@ class UnifiedSegmentationDataset(UnifiedCoinDataset):
             synthetic=synthetic,
             synthetic_prob=synthetic_prob,
             synthetic_ratio=synthetic_ratio,
+            return_raw=return_raw,
+            max_source_size=max_source_size,
         )

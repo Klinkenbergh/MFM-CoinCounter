@@ -77,19 +77,25 @@ class DinoSegmentation(nn.Module):
                 p.requires_grad_(False)
 
     def forward(self, x: Tensor) -> Tensor:
-        """Return per-patch logits ``[B, num_classes + 1, grid, grid]``."""
+        """Return per-patch logits ``[B, num_classes + 1, grid, grid]``.
+
+        The grid is derived from the input's spatial size, so the model accepts
+        any resolution that is a multiple of ``patch_size`` (used by the dynamic
+        per-batch sizing during training). The backbone (DINOv3) interpolates its
+        positional embeddings, so no re-embedding is needed.
+        """
         if self.backbone_frozen:
             with torch.no_grad():
                 feats = self.backbone.forward_features(x)  # [B, N, D]
         else:
             feats = self.backbone.forward_features(x)
 
-        # Drop the CLS + register tokens; keep the ``grid*grid`` patch tokens.
-        patch_tokens = feats[:, -self.grid * self.grid :, :]  # [B, grid*grid, D]
+        # Patch tokens are the trailing ``grid*grid`` tokens (the CLS + register
+        # tokens come first). Derive the grid from the (square) input.
+        grid = x.shape[-1] // self.patch_size
+        patch_tokens = feats[:, -grid * grid :, :]  # [B, grid*grid, D]
         b = patch_tokens.size(0)
-        feat_map = (
-            patch_tokens.permute(0, 2, 1).reshape(b, self.backbone.embed_dim, self.grid, self.grid)
-        )
+        feat_map = patch_tokens.permute(0, 2, 1).reshape(b, self.backbone.embed_dim, grid, grid)
         return self.head(feat_map)
 
 

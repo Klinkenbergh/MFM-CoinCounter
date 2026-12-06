@@ -61,6 +61,8 @@ class SingleCoinDataset(UnifiedCoinDataset):
         val_split: float = 0.2,
         pad: float = 0.0,
         min_size: int = 1,
+        return_raw: bool = False,
+        max_source_size: int = 0,
     ):
         super().__init__(
             root,
@@ -74,6 +76,8 @@ class SingleCoinDataset(UnifiedCoinDataset):
             augment=None,
             pad=pad,
             min_size=min_size,
+            return_raw=return_raw,
+            max_source_size=max_source_size,
         )
 
     def __getitem__(self, idx: int) -> tuple[Tensor, int]:
