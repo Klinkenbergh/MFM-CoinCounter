@@ -47,9 +47,11 @@ the head. Classes are `["1","2","5","10","20","50","100","200"]` cents
 (index 0..7).
 
 Both models were trained through the **unified dataset pipeline**. The
-real/synthetic example counts in the table are reproduced from each checkpoint's
-config at build time (see `scripts/build_app_models.py`), so the app can show
-them in the Model stats card without hard-coding them.
+real/synthetic example counts in the table come from each checkpoint's
+`training_meta` when present (new checkpoints), and fall back to being
+reproduced from the checkpoint's config at build time for older checkpoints
+(see `scripts/build_app_models.py`), so the app can show them in the Model stats
+card without hard-coding them.
 
 ### Why a fixed size per model (no runtime size override)
 

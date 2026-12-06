@@ -30,6 +30,7 @@ def save_checkpoint(
     metrics: dict[str, float],
     include_backbone: bool,
     history: dict[str, list[float]] | None = None,
+    training_meta: dict | None = None,
 ) -> None:
     """Serialize a model checkpoint to ``path``.
 
@@ -40,6 +41,12 @@ def save_checkpoint(
     ``history`` holds the per-epoch training/validation metrics (``train_loss``,
     ``train_acc``, ``val_loss``, ``val_acc``) so the learning curves can be drawn
     later when a checkpoint is loaded without re-training.
+
+    ``training_meta`` is the rich training-metadata dict built at train time
+    (see :func:`coin_cntr.metadata.build_training_metadata`). It stores every
+    training parameter plus the run-time facts (real/synthetic counts, dataset
+    kind and roots, resolved backbone, task/classes, optimizer/criterion) that
+    the ONNX export pipeline reads to populate the app's model registry.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
@@ -50,6 +57,8 @@ def save_checkpoint(
         "backbone_included": include_backbone,
         "history": history or {},
     }
+    if training_meta is not None:
+        checkpoint["training_meta"] = training_meta
     if include_backbone:
         checkpoint["state_dict"] = model.state_dict()
     else:

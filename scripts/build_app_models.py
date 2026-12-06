@@ -78,8 +78,17 @@ APP_MODELS: list[dict] = [
 DEFAULT_MODEL = "fixed-size"
 
 
-def _resolve_backbone(cfg: TrainConfig, model_name: str) -> str:
-    """Return the backbone name actually used for a model."""
+def _resolve_backbone(cfg: TrainConfig, model_name: str, training_meta: dict | None = None) -> str:
+    """Return the backbone name actually used for a model.
+
+    When the checkpoint carries ``training_meta`` (new checkpoints) the resolved
+    backbone is read straight from it; otherwise it is re-derived from the config
+    (backbone arg → inferred from the weights path → the model's default).
+    """
+    if training_meta is not None:
+        meta_backbone = training_meta.get("model", {}).get("backbone")
+        if meta_backbone:
+            return meta_backbone
     from coin_cntr.models.base import get_model
     from coin_cntr.config import infer_backbone_from_weights
 
@@ -87,28 +96,39 @@ def _resolve_backbone(cfg: TrainConfig, model_name: str) -> str:
     return cfg.backbone or infer_backbone_from_weights(cfg.weights) or spec.backbone
 
 
-def _training_meta(cfg: TrainConfig, raw: dict, counts: tuple[int, int, list[str]]) -> dict:
+def _recorded(raw: dict, key: str) -> bool:
+    """True if the raw checkpoint config recorded ``key``."""
+    return key in raw
+
+
+def _manifest_training(
+    cfg: TrainConfig, raw: dict, training_meta: dict | None, counts: tuple[int, int, list[str]]
+) -> dict:
     """Collapse the known training params into a compact registry record.
 
     Only reports a sizing param if the checkpoint actually recorded it — the old
     fixed-size runs predate ``max_img_size`` / ``max_source_size``, so those are
     reported as ``null`` rather than their (meaningless) dataclass defaults.
 
-    ``counts`` is ``(n_real, n_synthetic_per_epoch, dataset_roots)`` from
-    :func:`_training_counts`; it lets the app show how many real images were used
-    and how many synthetic samples are appended each epoch. Both shipped models
-    were trained on the **unified** dataset pipeline.
+    When the checkpoint carries ``training_meta`` (new checkpoints) the computed
+    facts — the real / synthetic example counts and the dataset roots — are read
+    straight from it. Otherwise they fall back to ``counts``, the train split
+    reproduced from the config (see :func:`_training_counts`). Both shipped
+    models were trained on the **unified** dataset pipeline.
     """
-    n_real, n_synthetic, roots = counts
-
-    def _recorded(key: str) -> bool:
-        return key in raw
+    if training_meta is not None:
+        ds = training_meta.get("dataset", {})
+        n_real = ds.get("n_train_real")
+        n_synthetic = ds.get("n_synthetic_per_epoch")
+        roots = ds.get("roots", [])
+    else:
+        n_real, n_synthetic, roots = counts
 
     return {
         "img_size": cfg.img_size,
-        "max_img_size": cfg.max_img_size if _recorded("max_img_size") else None,
+        "max_img_size": cfg.max_img_size if _recorded(raw, "max_img_size") else None,
         "dynamic_img_size": bool(cfg.dynamic_img_size),
-        "max_source_size": cfg.max_source_size if _recorded("max_source_size") else None,
+        "max_source_size": cfg.max_source_size if _recorded(raw, "max_source_size") else None,
         "synthetic_enabled": cfg.synthetic is not None,
         "synthetic_ratio": cfg.synthetic_ratio,
         "epochs": cfg.epochs,
@@ -192,9 +212,12 @@ def build_model_entry(
     model_name = ckpt.get("model_name", "dino-single")
 
     model, cfg = build_model_from_checkpoint(ckpt_path, device)
-    backbone = _resolve_backbone(cfg, model_name)
+    training_meta = ckpt.get("training_meta")
+    backbone = _resolve_backbone(cfg, model_name, training_meta)
     fixed_size = _fixed_input_size(cfg)
-    counts = _training_counts(cfg, model_name)
+    # Only rebuild the train split (to recover the real/synthetic counts) when
+    # the checkpoint predates ``training_meta``; otherwise read them from it.
+    counts = _training_counts(cfg, model_name) if training_meta is None else (0, 0, [])
 
     # Write the static ONNX (at the model's fixed size) under the Android assets.
     out = app_assets / "models" / model_id / "model.onnx"
@@ -209,6 +232,7 @@ def build_model_entry(
     best_val = max(hist.get("val_acc", [0.0])) if hist.get("val_acc") else None
     best_val = round(best_val, 3) if best_val is not None else None
 
+    training = _manifest_training(cfg, ckpt.get("config", {}), training_meta, counts)
     entry = {
         "id": model_id,
         "name": spec["name"],
@@ -217,10 +241,11 @@ def build_model_entry(
         "val_acc": best_val,
         "preprocess": _preprocess_for(cfg, spec.get("preprocess")),
         "input_size": fixed_size,
-        "training": _training_meta(cfg, ckpt.get("config", {}), counts),
+        "training": training,
     }
     print(f"[{model_id}] input_size={fixed_size}  preprocess={entry['preprocess']}  "
-          f"val_acc={best_val}  n_real={counts[0]}  n_synthetic={counts[1]}")
+          f"val_acc={best_val}  n_real={training['n_real']}  "
+          f"n_synthetic={training['n_synthetic']}")
     return entry
 
 

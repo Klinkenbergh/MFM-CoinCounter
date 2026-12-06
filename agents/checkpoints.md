@@ -24,6 +24,7 @@ A checkpoint is a `torch.save` dict:
     "metrics": {"train_loss":..., "train_acc":..., "val_loss":..., "val_acc":...},
     "backbone_included": bool,  # False for head-only checkpoints
     "history": {...},           # per-epoch lists: train_loss/train_acc/val_loss/val_acc
+    "training_meta": {...},     # rich training metadata (see below)
     # one of the following, depending on backbone_included:
     "state_dict": {...},        # full backbone.* + head.* when backbone_included=True
     "head_state_dict": {...},   # only head.* when backbone_included=False
@@ -34,6 +35,36 @@ A checkpoint is a `torch.save` dict:
 can be drawn when a checkpoint is loaded without re-training. With `--save-best`,
 `best.pt` is written at the best-accuracy epoch but is patched with the **full**
 run history after training finishes. (Older checkpoints may omit `history`.)
+
+### `training_meta`
+
+Newer checkpoints also carry a `training_meta` dict built at train time by
+`coin_cntr.metadata.build_training_metadata`. It is a **self-contained record of
+the run**: the full `config` plus the run-time facts that are not known from the
+config alone. The ONNX export pipeline (`scripts/build_app_models.py`) reads it
+to populate the app's `models.json` registry without rebuilding the dataset.
+
+```python
+{
+    "model": {   # resolved model facts
+        "name": "dino-single", "task": "classification",
+        "num_classes": 8, "class_names": [...], "backbone": "dinov3-vits16",
+        "backbone_frozen": True,
+    },
+    "dataset": {  # dataset facts + real/synthetic counts
+        "kind": "unified-single", "roots": [...], "n_train_real": 208,
+        "n_val": ..., "n_synthetic_per_epoch": 0,
+        "synthetic_enabled": False, "synthetic_ratio": 0.0, "synthetic_prob": 0.0,
+    },
+    "optimizer": {"name": "adamw", "lr": 0.01, "weight_decay": 0.01, "backbone_lr": ...},
+    "criterion": "cross_entropy",
+    "device": "cpu",
+    "config": {...},   # full TrainConfig.to_dict()
+}
+```
+
+Older checkpoints that predate `training_meta` are handled by a fallback in the
+export pipeline, which re-derives the counts from the config.
 
 ## Backbone inclusion
 

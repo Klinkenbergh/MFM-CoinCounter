@@ -588,6 +588,7 @@ def _cmd_train(args, model_name: str) -> int:
         start_epoch=start_epoch,
         save_frozen_backbone=args.save_frozen_backbone,
         save_best=args.save_best,
+        dataset_kind=dataset_name,
     )
     metric_key = _metric_label(model_name)
     metric_vals = history.get(f"val_{metric_key}", [])

@@ -22,6 +22,7 @@ from torch.utils.data import DataLoader
 
 from coin_cntr.checkpoint import save_checkpoint
 from coin_cntr.config import TrainConfig
+from coin_cntr.metadata import build_training_metadata, default_dataset_kind
 from coin_cntr.models import CoinClassifier
 
 
@@ -116,6 +117,7 @@ def fit(
     save_frozen_backbone: bool = False,
     save_best: bool = False,
     log: Callable[[str], None] = print,
+    dataset_kind: str | None = None,
 ) -> dict[str, list[float]]:
     """Run the training loop, recording and checkpointing every epoch.
 
@@ -126,6 +128,10 @@ def fit(
     The history keys depend on the task: ``train_loss``/``val_loss`` plus
     ``train_acc``/``val_acc`` for classification or ``train_iou``/``val_iou`` for
     segmentation.
+
+    ``dataset_kind`` is the registered dataset kind used to build the loaders
+    (e.g. ``"unified-single"``). It is recorded in the checkpoint's
+    ``training_meta``; when ``None`` it is inferred from the model's task.
 
     Checkpointing
     -------------
@@ -142,6 +148,19 @@ def fit(
         optimizer.add_param_group(
             {"params": model.backbone.parameters(), "lr": config.lr * 0.1}
         )
+
+    # Build the rich training metadata once (it is constant across epochs) so it
+    # is stored in every checkpoint and can be read by the ONNX export pipeline.
+    training_meta = build_training_metadata(
+        model_name=model_name,
+        model=model,
+        config=config,
+        dataset_kind=dataset_kind or default_dataset_kind(model_name),
+        train_ds=train_loader.dataset,
+        val_ds=val_loader.dataset,
+        device=device,
+        optimizer=optimizer,
+    )
 
     metric_key = _metric_key(model)
     history: dict[str, list[float]] = {
@@ -188,6 +207,7 @@ def fit(
                     metrics=metrics,
                     include_backbone=include_backbone,
                     history=history,
+                    training_meta=training_meta,
                 )
         else:
             save_checkpoint(
@@ -199,6 +219,7 @@ def fit(
                 metrics=metrics,
                 include_backbone=include_backbone,
                 history=history,
+                training_meta=training_meta,
             )
 
     # ``best.pt`` is written at the best-metric epoch, so its stored history is

@@ -8,6 +8,7 @@ The package is split into focused submodules:
 * :mod:`coin_cntr.data`       — datasets + transforms + the crop utility.
 * :mod:`coin_cntr.training`   — train / validate / fit loops.
 * :mod:`coin_cntr.checkpoint` — save / load checkpoints.
+* :mod:`coin_cntr.metadata`   — build the rich ``training_meta`` stored in checkpoints.
 * :mod:`coin_cntr.config`     — ``TrainConfig`` + default paths.
 * :mod:`coin_cntr.cli`        — the ``coin_cntr <model> <action>`` CLI.
 """

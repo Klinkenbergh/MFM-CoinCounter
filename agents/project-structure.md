@@ -47,6 +47,7 @@ src/coin_cntr/
 ├── cli.py               # `coin_cntr <model> <action>` CLI + the `crop` subcommand.
 ├── training.py          # `train_one_epoch`, `validate`, `fit` (checkpointing loop).
 ├── checkpoint.py        # Save/load checkpoints, `latest_checkpoint`, `apply_checkpoint`.
+├── metadata.py          # `build_training_metadata` (rich `training_meta` stored in checkpoints).
 ├── config.py            # `TrainConfig` dataclass, default paths, `trained_dir()`.
 ├── backbones/
 │   ├── __init__.py      # Backbone registry + `build_backbone`.
@@ -81,6 +82,7 @@ src/coin_cntr/
 | `data/` | Reader + unified dataset (one code path); the legacy per-format datasets delegate to it; transforms; crop; augmentation; synthetic images. |
 | `training.py` | Per-epoch train/validate loops and `fit`, which also writes checkpoints. |
 | `checkpoint.py` | Serializes/deserializes checkpoints; picks the default checkpoint to load. |
+| `metadata.py` | Builds the rich `training_meta` dict stored in every checkpoint (all training params + run-time facts). |
 | `config.py` | `TrainConfig` (hyper-params) + helpers for default dataset/weights/output paths. |
 | `backbones/` | Uniform backbone interface + registry (currently DINOv3 via `timm`). |
 
