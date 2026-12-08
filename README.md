@@ -184,6 +184,11 @@ Because the photos are consecutive shots of the same layout, it groups them into
 **scenes** and lets you label just one reference image per scene — denominations
 propagate to the matching coins in the other photos.
 
+
+The raw images need to be stored in `datasets/custom-coin-ds/raw-images`. It will 
+generate outputs inside the subdir `labels` (it will also create a images dir, but
+that is just a symlink - idk if it works on windows or mac).
+
 ```shell
 cd dataset-app
 uv sync                          # install deps (numpy, pillow, opencv, fastapi, uvicorn)
