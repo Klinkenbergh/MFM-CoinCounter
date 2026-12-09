@@ -2,3 +2,4 @@
 .venv/
 dataset/
 runs/
+__pycache__
